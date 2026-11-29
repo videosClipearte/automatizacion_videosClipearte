@@ -48,12 +48,11 @@ import {
   getPendingDriveUpload,
   unregisterPendingDriveUpload,
   extractDriveFileId,
-  replacePublicationVideo,
   updatePublicationThumbnail,
   isVideoFile,
   isImageFile,
 } from '@/lib/services/driveService';
-import { generateWithGemini, generateDescriptionFromAudio, generateDescriptionFromVideo, ExtractedSubtitlesJson } from '@/lib/services/geminiService';
+import { generateWithGemini, generateDescriptionFromAudio, generateDescriptionFromVideo, assembleDescriptionWithCampaignHashtags, ExtractedSubtitlesJson } from '@/lib/services/geminiService';
 import { extractAudioFromVideo, VideoAudioPayload } from '@/lib/services/videoAudioExtractorService';
 import { format } from 'date-fns';
 import { createNotification } from '@/lib/services/notificationService';
@@ -178,11 +177,17 @@ function VideoDetailDialog({ videoId }: { videoId: string }) {
   const handleModalDragOver = (e: React.DragEvent) => {
     e.preventDefault();
     e.stopPropagation();
+    const itemType = e.dataTransfer?.items?.[0]?.type || '';
+    const isImg = itemType.startsWith('image/');
+    // Solo permitir arrastrar/soltar video para reemplazar cuando se está editando la publicación
+    if (!isEditing && !isImg) {
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'none';
+      if (modalDragHover !== null) setModalDragHover(null);
+      return;
+    }
     if (e.dataTransfer) {
       e.dataTransfer.dropEffect = 'copy';
-      const itemType = e.dataTransfer.items?.[0]?.type || '';
-      if (itemType.startsWith('image/')) setModalDragHover('image');
-      else if (itemType.startsWith('video/')) setModalDragHover('video');
+      if (isImg) setModalDragHover('image');
       else setModalDragHover('video');
     }
   };
@@ -231,15 +236,10 @@ function VideoDetailDialog({ videoId }: { videoId: string }) {
         }
       }
     } else {
-      // Es un archivo de video
+      // Es un archivo de video: solo se puede reemplazar cuando se está editando la publicación
       if (isEditing) {
         onDropReplacement([file]);
         setEditFeedback({ success: true, msg: `🎬 Video "${file.name}" cargado para reemplazar. Haz clic en Guardar Cambios.` });
-      } else {
-        const res = await replacePublicationVideo(video.id, file);
-        if (res.success) {
-          setEditFeedback({ success: true, msg: `🔄 Reemplazando video con "${file.name}". Subida a Google Drive iniciada en segundo plano.` });
-        }
       }
     }
   };
@@ -747,7 +747,7 @@ function VideoDetailDialog({ videoId }: { videoId: string }) {
       networkCampaignRule ? `Directriz para ${platform.toUpperCase()}: ${networkCampaignRule}` : ''
     ].filter(Boolean).join('\n') || 'Genera un copy atractivo con emojis y llamados a la acción.';
 
-    const hashtags = selectedCampaign?.hashtags_base || '#viral #trending';
+    const hashtags = selectedCampaign?.hashtags_base || '';
 
     const cfg = await loadAppConfig();
 
@@ -769,7 +769,9 @@ function VideoDetailDialog({ videoId }: { videoId: string }) {
         cfg.gemini_system_prompt || 'Actúa como un experto en copywriting para redes sociales.',
         `Red Social: ${platform.toUpperCase()}`,
         `REGLAS OBLIGATORIAS DE CAMPAÑA:\n${campaignRules}`,
-        `HASHTAGS OBLIGATORIOS: ${hashtags}`,
+        hashtags
+          ? `REGLA DE HASHTAGS: NO escribas los hashtags obligatorios de campaña (${hashtags}), la aplicación los pegará automáticamente primero. Al final, en línea aparte, sugiere solo 2-4 hashtags adicionales relevantes.`
+          : `Al final, agrega de 2 a 4 hashtags relevantes decididos por ti.`,
       ].join('\n');
 
       const isYtPlatform = platform.toLowerCase() === 'youtube';
@@ -779,10 +781,12 @@ function VideoDetailDialog({ videoId }: { videoId: string }) {
           : `Escribe la descripcion para publicar en ${platform.toUpperCase()} sobre el video titulado "${editTitle}".`,
         `CUMPLE ESTRICTAMENTE ESTAS REGLAS DE CAMPANA:`,
         campaignRules,
-        `HASHTAGS QUE DEBES INCLUIR SIN EXCEPCION: ${hashtags}`,
+        hashtags
+          ? `HASHTAGS: NO escribas los hashtags obligatorios de campaña (${hashtags}), porque la app los insertará automáticamente al principio de la línea de hashtags. Al final agrega únicamente 2-4 hashtags decididos por ti.`
+          : `Al final agrega de 2 a 4 hashtags relevantes decididos por ti.`,
         isYtPlatform
-          ? `INSTRUCCIONES DE FORMATO OBLIGATORIO:\n1. En la primera linea escribe exactamente: TITULO_SHORT: <Un titulo atractivo, curioso, directo y optimizado para YouTube Shorts de maximo 75 caracteres relacionado al video, sin comillas>\n2. En la segunda linea escribe exactamente: ---DESCRIPCION---\n3. A partir de la tercera linea escribe UNICAMENTE la descripcion final lista para publicar.`
-          : `INSTRUCCIONES: Devuelve UNICAMENTE el texto final listo para publicar. Sin encabezados, sin JSON, sin comillas al inicio.`,
+          ? `INSTRUCCIONES DE FORMATO OBLIGATORIO (nunca dejes la descripción vacía):\n1. En la primera linea escribe exactamente: TITULO_SHORT: <Un titulo atractivo, curioso, directo y optimizado para YouTube Shorts de maximo 75 caracteres relacionado al video, sin comillas>\n2. En la segunda linea escribe exactamente: ---DESCRIPCION---\n3. A partir de la tercera linea escribe UNICAMENTE la descripcion final lista para publicar con emojis y tus 2-3 hashtags al final.`
+          : `INSTRUCCIONES: Devuelve UNICAMENTE el texto final listo para publicar (nunca vacío). Sin encabezados, sin JSON, sin comillas al inicio.`,
       ].join('\n');
 
       // ── Optimización CPU (Punto 3): Extraer audio bajo demanda solo al pulsar el botón de IA ──
@@ -841,7 +845,7 @@ function VideoDetailDialog({ videoId }: { videoId: string }) {
             );
           }
 
-          if (res?.success && res?.text) {
+          if (res?.success && res?.text?.trim()) {
             break;
           }
 
@@ -855,8 +859,9 @@ function VideoDetailDialog({ videoId }: { videoId: string }) {
         }
       }
 
-      if (res?.success && res?.text) {
-        setEditDescripcion(res.text);
+      if (res?.success && res?.text?.trim()) {
+        const finalDescription = assembleDescriptionWithCampaignHashtags(res.text, hashtags, platform);
+        setEditDescripcion(finalDescription);
         if (isYtPlatform && res.youtubeTitle) {
           setEditShortTitle(res.youtubeTitle);
         }

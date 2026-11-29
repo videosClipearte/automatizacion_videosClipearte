@@ -65,6 +65,105 @@ const RETIRED_MODEL_MAP: Record<string, string> = {
 };
 
 /**
+ * Parsea una cadena de hashtags de campaña (separados por espacios o comas) en una lista limpia con `#`,
+ * preservando el orden y deduplicando sin distinguir mayúsculas/minúsculas.
+ */
+export function parseHashtagsList(raw?: string): string[] {
+  if (!raw) return [];
+  const tokens = raw
+    .split(/[\s,;]+/)
+    .map((t) => t.trim())
+    .filter(Boolean)
+    .map((t) => (t.startsWith('#') ? t : `#${t.replace(/^#+/, '')}`))
+    .filter((t) => t.length > 1 && /^#[\p{L}\p{N}_]+$/u.test(t));
+
+  const seen = new Set<string>();
+  const unique: string[] = [];
+  for (const tag of tokens) {
+    const key = tag.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      unique.push(tag);
+    }
+  }
+  return unique;
+}
+
+/**
+ * Construye la descripción final garantizando el orden exacto:
+ * [descripción hecha por IA con sus reglas]
+ * [hashtags obligatorios pegados por la app] [hashtags decididos por la IA]
+ */
+export function assembleDescriptionWithCampaignHashtags(
+  aiRawText: string,
+  mandatoryHashtagsRaw?: string,
+  _platform?: string
+): string {
+  const mandatoryList = parseHashtagsList(mandatoryHashtagsRaw);
+  const mandatoryLower = new Set(mandatoryList.map((t) => t.toLowerCase()));
+
+  const lines = (aiRawText || '').replace(/\r\n/g, '\n').trim().split('\n');
+
+  // Extraer líneas finales compuestas únicamente por hashtags
+  const extractedTrailingTags: string[] = [];
+  while (lines.length > 0) {
+    const lastLine = lines[lines.length - 1].trim();
+    if (!lastLine) {
+      lines.pop();
+      continue;
+    }
+    const lineTokens = lastLine.split(/[\s,]+/).filter(Boolean);
+    const isHashtagOnlyLine =
+      lineTokens.length > 0 && lineTokens.every((tok) => /^#[\p{L}\p{N}_]+$/u.test(tok));
+    if (isHashtagOnlyLine) {
+      extractedTrailingTags.unshift(...lineTokens);
+      lines.pop();
+    } else {
+      break;
+    }
+  }
+
+  // También revisar si la última línea de texto tiene hashtags pegados al final
+  if (lines.length > 0) {
+    let lastTextLine = lines[lines.length - 1].trimEnd();
+    const inlineEndTags: string[] = [];
+    while (true) {
+      const match = lastTextLine.match(/(?:^|\s)(#[\p{L}\p{N}_]+)$/u);
+      if (!match) break;
+      inlineEndTags.unshift(match[1]);
+      lastTextLine = lastTextLine.slice(0, lastTextLine.length - match[0].length).trimEnd();
+    }
+    if (inlineEndTags.length > 0) {
+      extractedTrailingTags.unshift(...inlineEndTags);
+      if (lastTextLine) {
+        lines[lines.length - 1] = lastTextLine;
+      } else {
+        lines.pop();
+      }
+    }
+  }
+
+  // Filtrar hashtags de la IA excluyendo cualquier duplicado de los obligatorios de campaña
+  const aiSeen = new Set<string>();
+  const aiOnlyList: string[] = [];
+  for (const tag of extractedTrailingTags) {
+    const lower = tag.toLowerCase();
+    if (!mandatoryLower.has(lower) && !aiSeen.has(lower)) {
+      aiSeen.add(lower);
+      aiOnlyList.push(tag);
+    }
+  }
+
+  const cleanBody = lines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  const finalHashtagLine = [...mandatoryList, ...aiOnlyList].join(' ').trim();
+
+  if (cleanBody && finalHashtagLine) {
+    return `${cleanBody}\n${finalHashtagLine}`;
+  }
+  return cleanBody || finalHashtagLine;
+}
+
+/**
  * Limpia el texto devuelto por Gemini de JSON, bloques de codigo o encabezados.
  */
 function cleanCopyText(raw: string): string {
@@ -125,10 +224,24 @@ function parseGeminiResponse(raw: string): { text: string; youtubeTitle?: string
     }
   }
 
+  const cleaned = cleanCopyText(working);
   return {
-    text: cleanCopyText(working),
+    text: cleaned,
     ...(youtubeTitle ? { youtubeTitle } : {}),
   };
+}
+
+/**
+ * Extrae el texto útil de una respuesta de Gemini ignorando bloques internos de pensamiento (`thought: true`).
+ */
+function extractCandidateText(responseJson: any): string {
+  const parts = responseJson?.candidates?.[0]?.content?.parts;
+  if (!Array.isArray(parts)) return '';
+  return parts
+    .filter((p: any) => !p?.thought && typeof p?.text === 'string')
+    .map((p: any) => p.text)
+    .join('\n')
+    .trim();
 }
 
 /**
@@ -218,15 +331,23 @@ async function callGoogleGeminiDirect(
           }
 
           if (response.ok) {
-            const candidateText = responseJson?.candidates?.[0]?.content?.parts?.[0]?.text;
+            const candidateText = extractCandidateText(responseJson);
             if (candidateText) {
               const parsed = parseGeminiResponse(candidateText);
-              return {
-                success: true,
-                text: parsed.text,
-                youtubeTitle: parsed.youtubeTitle,
-                usedModel: currentModel,
-              };
+              if (parsed.text && parsed.text.trim().length > 0) {
+                return {
+                  success: true,
+                  text: parsed.text,
+                  youtubeTitle: parsed.youtubeTitle,
+                  usedModel: currentModel,
+                };
+              }
+              lastErrorMessage = 'La IA devolvió una descripción vacía tras limpiar el formato';
+              console.warn(`[Gemini] ${currentModel}: respuesta vacía tras parsear, probando siguiente...`);
+              continue;
+            } else {
+              lastErrorMessage = 'La IA no devolvió texto en la respuesta';
+              continue;
             }
           }
 
@@ -286,15 +407,23 @@ async function callGoogleGeminiDirect(
           let responseJson: any = null;
           try { responseJson = JSON.parse(await response.text()); } catch { continue; }
           if (response.ok) {
-            const candidateText = responseJson?.candidates?.[0]?.content?.parts?.[0]?.text;
+            const candidateText = extractCandidateText(responseJson);
             if (candidateText) {
               const parsed = parseGeminiResponse(candidateText);
-              return {
-                success: true,
-                text: parsed.text,
-                youtubeTitle: parsed.youtubeTitle,
-                usedModel: currentModel,
-              };
+              if (parsed.text && parsed.text.trim().length > 0) {
+                return {
+                  success: true,
+                  text: parsed.text,
+                  youtubeTitle: parsed.youtubeTitle,
+                  usedModel: currentModel,
+                };
+              }
+              lastErrorMessage = 'La IA devolvió una descripción vacía tras limpiar el formato';
+              console.warn(`[Gemini] ${currentModel}: respuesta vacía tras parsear, probando siguiente...`);
+              continue;
+            } else {
+              lastErrorMessage = 'La IA no devolvió texto en la respuesta';
+              continue;
             }
           }
           const errMsg = responseJson?.error?.message || `Error HTTP ${response.status}`;
@@ -332,7 +461,7 @@ export async function generateWithGemini(
   const targetModel = model && model.trim() ? model : 'gemini-flash-lite-latest';
   const body: any = {
     contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
-    generationConfig: { temperature, maxOutputTokens: 500 },
+    generationConfig: { temperature, maxOutputTokens: 1024 },
   };
   if (systemInstruction) {
     body.systemInstruction = { parts: [{ text: systemInstruction }] };
@@ -389,12 +518,14 @@ export async function generateDescriptionFromAudio(
 REGLAS OBLIGATORIAS DE CAMPAÑA:
 ${campaignRules}
 
-Hashtags OBLIGATORIOS al final de la descripción: ${hashtags}
+REGLA DE HASHTAGS:
+- NO escribas los hashtags obligatorios de campaña (${hashtags}); la aplicación los insertará automáticamente primero.
+- Al final de la descripción, en una línea aparte, agrega únicamente 2 o 3 hashtags adicionales relevantes al tema del video (por ejemplo #shorts).
 
-FORMATO DE RESPUESTA OBLIGATORIO (respeta exactamente estas dos secciones):
+FORMATO DE RESPUESTA OBLIGATORIO (respeta exactamente estas dos secciones y nunca dejes la descripción vacía):
 TITULO_SHORT: [Escribe aquí únicamente el título para el Short de YouTube, sin comillas]
 ---DESCRIPCION---
-[Escribe aquí únicamente el texto de la descripción lista para publicar con emojis y los hashtags al final]`.trim()
+[Escribe aquí el texto completo de la descripción lista para publicar con emojis y tus 2-3 hashtags al final]`.trim()
     : `Escucha el audio de este video titulado "${videoTitle}".
 
 1. Identifica el dialogo o subtitulos hablados (maximo 3 lineas de contexto).
@@ -403,12 +534,13 @@ TITULO_SHORT: [Escribe aquí únicamente el título para el Short de YouTube, si
 REGLAS OBLIGATORIAS DE CAMPANA:
 ${campaignRules}
 
-Hashtags OBLIGATORIOS: ${hashtags}
+REGLA DE HASHTAGS:
+- NO escribas los hashtags obligatorios de campaña (${hashtags}); la aplicación los insertará automáticamente primero.
+- Al final de la descripción, en una línea aparte, agrega únicamente de 2 a 4 hashtags adicionales relevantes al tema y a ${platform.toUpperCase()}.
 
 FORMATO DE RESPUESTA:
-Devuelve UNICAMENTE el texto de la descripcion lista para publicar.
+Devuelve UNICAMENTE el texto de la descripcion lista para publicar (nunca vacía).
 Usa emojis apropiados para ${platform.toUpperCase()}.
-Incluye los hashtags al final.
 NO pongas "Transcripcion:", "Descripcion:", JSON, ni bloques de codigo.
 NO pongas comillas al inicio o al final.`.trim();
 
@@ -420,7 +552,7 @@ NO pongas comillas al inicio o al final.`.trim();
         { text: userPrompt },
       ],
     }],
-    generationConfig: { temperature, maxOutputTokens: 500 },
+    generationConfig: { temperature, maxOutputTokens: 1024 },
   };
 
   if (systemInstruction) {
@@ -446,21 +578,9 @@ NO pongas comillas al inicio o al final.`.trim();
   if (!result.success) {
     console.warn('[Gemini Audio] Análisis de audio falló, generando copy directamente con título y reglas de campaña...');
     const fallbackPrompt = isYouTube
-      ? `Vas a programar un video Short en YOUTUBE (referencia del video: "${videoTitle}").\n\n1. Crea un TÍTULO PARA EL SHORT DE YOUTUBE (TITULO_SHORT) atractivo, con gancho de curiosidad, conciso (máximo 80 caracteres) y relacionado con el video.\n2. Escribe la DESCRIPCIÓN optimizada para publicar en YOUTUBE.\n\nREGLAS OBLIGATORIAS DE CAMPAÑA:\n${campaignRules}\n\nHashtags obligatorios al final de la descripción: ${hashtags}\n\nFORMATO DE RESPUESTA OBLIGATORIO:\nTITULO_SHORT: [Aquí únicamente el título para el Short de YouTube, sin comillas]\n---DESCRIPCION---\n[Aquí únicamente la descripción lista para publicar con emojis y los hashtags al final]`
-      : `Escribe una descripción optimizada para publicar en ${platform.toUpperCase()} sobre el video titulado "${videoTitle}".\n\nREGLAS OBLIGATORIAS DE CAMPAÑA:\n${campaignRules}\n\nHashtags obligatorios: ${hashtags}\n\nDevuelve ÚNICAMENTE el texto final listo para publicar con emojis y los hashtags al final.`;
-    const fallbackTextBody: any = {
-      contents: [{
-        role: 'user',
-        parts: [{
-          text: fallbackPrompt
-        }]
-      }],
-      generationConfig: { temperature, maxOutputTokens: 500 },
-    };
-    if (systemInstruction) {
-      fallbackTextBody.systemInstruction = { parts: [{ text: systemInstruction }] };
-    }
-    return callGoogleGeminiDirect(apiKey, targetModel, fallbackTextBody);
+      ? `Vas a programar un video Short en YOUTUBE (referencia del video: "${videoTitle}").\n\n1. Crea un TÍTULO PARA EL SHORT DE YOUTUBE (TITULO_SHORT) atractivo, con gancho de curiosidad, conciso (máximo 80 caracteres) y relacionado con el video.\n2. Escribe la DESCRIPCIÓN optimizada para publicar en YOUTUBE.\n\nREGLAS OBLIGATORIAS DE CAMPAÑA:\n${campaignRules}\n\nREGLA DE HASHTAGS:\n- NO escribas los hashtags de campaña (${hashtags}); la app los pegará primero automáticamente.\n- Agrega 2 o 3 hashtags relevantes decididos por ti al final (ej. #shorts).\n\nFORMATO DE RESPUESTA OBLIGATORIO:\nTITULO_SHORT: [Aquí únicamente el título para el Short de YouTube, sin comillas]\n---DESCRIPCION---\n[Aquí la descripción completa lista para publicar con emojis y tus 2-3 hashtags al final]`
+      : `Escribe una descripción optimizada para publicar en ${platform.toUpperCase()} sobre el video titulado "${videoTitle}".\n\nREGLAS OBLIGATORIAS DE CAMPAÑA:\n${campaignRules}\n\nREGLA DE HASHTAGS:\n- NO escribas los hashtags de campaña (${hashtags}); la app los pegará primero automáticamente.\n- Agrega de 2 a 4 hashtags relevantes decididos por ti al final.\n\nDevuelve ÚNICAMENTE el texto final listo para publicar con emojis y tus hashtags al final.`;
+    return generateWithGemini(apiKey, targetModel, fallbackPrompt, systemInstruction, temperature, 1);
   }
 
   return result;
@@ -490,14 +610,15 @@ export async function generateDescriptionFromVideo(
   const userPrompt = `Analiza los fotogramas del video titulado "${videoTitle}".
 Escribe la descripcion para publicar en ${platform.toUpperCase()} siguiendo ESTAS REGLAS:
 ${campaignRules}
-Hashtags OBLIGATORIOS: ${hashtags}
+NO escribas los hashtags obligatorios de campaña (${hashtags}); la app los pegará primero automáticamente.
+Al final agrega de 2 a 4 hashtags relevantes decididos por ti.
 Devuelve UNICAMENTE el texto listo para publicar, sin encabezados, sin comillas, sin JSON.`.trim();
 
   imageParts.push({ text: userPrompt });
 
   const body: any = {
     contents: [{ role: 'user', parts: imageParts }],
-    generationConfig: { temperature, maxOutputTokens: 500 },
+    generationConfig: { temperature, maxOutputTokens: 1024 },
   };
 
   if (systemInstruction) {

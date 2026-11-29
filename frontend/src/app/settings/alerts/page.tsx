@@ -39,6 +39,11 @@ export default function AlertsSettingsPage() {
   const [sendingDailyReport, setSendingDailyReport] = useState(false);
   const [dailyReportFeedback, setDailyReportFeedback] = useState<string | null>(null);
 
+  // Auto-schedule slots settings
+  const [autoSlotsEnabled, setAutoSlotsEnabled] = useState(true);
+  const [autoFirstHour, setAutoFirstHour] = useState('10:00');
+  const [autoIntervalHours, setAutoIntervalHours] = useState(5);
+
   // Scraper settings
   const [scraperIntervalMinutes, setScraperIntervalMinutes] = useState(5);
   const [headlessMode, setHeadlessMode] = useState(true);
@@ -73,6 +78,9 @@ export default function AlertsSettingsPage() {
         if (cfg.scraper_intervalo_minutos !== undefined) setScraperIntervalMinutes(cfg.scraper_intervalo_minutos);
         if (cfg.scraper_modo_headless !== undefined) setHeadlessMode(cfg.scraper_modo_headless);
         if (cfg.scraper_timeout_segundos !== undefined) setTimeoutSeconds(cfg.scraper_timeout_segundos);
+        if (cfg.auto_schedule_slots_enabled !== undefined) setAutoSlotsEnabled(Boolean(cfg.auto_schedule_slots_enabled));
+        if (cfg.auto_schedule_first_hour) setAutoFirstHour(cfg.auto_schedule_first_hour);
+        if (cfg.auto_schedule_interval_hours !== undefined) setAutoIntervalHours(Math.max(1, Number(cfg.auto_schedule_interval_hours) || 5));
         setClipearteActivo(Boolean(cfg.clipearte_auto_monetizar_activo));
         setClipearteVistasYoutube(Number(cfg.clipearte_vistas_min_youtube || 1000));
         setClipearteVistasOtras(Number(cfg.clipearte_vistas_min_otras_redes || 700));
@@ -98,6 +106,9 @@ export default function AlertsSettingsPage() {
             if (parsed.scraperIntervalMinutes !== undefined) setScraperIntervalMinutes(parsed.scraperIntervalMinutes);
             if (parsed.headlessMode !== undefined) setHeadlessMode(parsed.headlessMode);
             if (parsed.timeoutSeconds !== undefined) setTimeoutSeconds(parsed.timeoutSeconds);
+            if (parsed.autoSlotsEnabled !== undefined) setAutoSlotsEnabled(parsed.autoSlotsEnabled);
+            if (parsed.autoFirstHour) setAutoFirstHour(parsed.autoFirstHour);
+            if (parsed.autoIntervalHours !== undefined) setAutoIntervalHours(Math.max(1, Number(parsed.autoIntervalHours) || 5));
           } catch (e) {
             console.error('Error al parsear ajustes de alertas', e);
           }
@@ -132,6 +143,9 @@ export default function AlertsSettingsPage() {
           scraperIntervalMinutes,
           headlessMode,
           timeoutSeconds,
+          autoSlotsEnabled,
+          autoFirstHour,
+          autoIntervalHours,
         };
         localStorage.setItem(ALERTS_SETTINGS_STORAGE_KEY, JSON.stringify(dataToSave));
       }
@@ -167,6 +181,9 @@ export default function AlertsSettingsPage() {
         scraper_intervalo_minutos: scraperIntervalMinutes,
         scraper_modo_headless: headlessMode,
         scraper_timeout_segundos: timeoutSeconds,
+        auto_schedule_slots_enabled: autoSlotsEnabled,
+        auto_schedule_first_hour: autoFirstHour,
+        auto_schedule_interval_hours: Math.max(1, Number(autoIntervalHours) || 5),
         clipearte_auto_monetizar_activo: clipearteActivo,
         clipearte_auto_activado_desde: nextActivadoDesde,
         clipearte_vistas_min_youtube: Math.max(1, Number(clipearteVistasYoutube || 1000)),
@@ -620,6 +637,87 @@ export default function AlertsSettingsPage() {
             <span>{dailyReportFeedback}</span>
           </div>
         )}
+      </GlassCard>
+
+      {/* CARD 3.2: Horarios Automáticos de Publicación */}
+      <GlassCard>
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4 pb-3 border-b border-white/10">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-orange-500/20 border border-orange-500/30 flex items-center justify-center text-orange-400">
+              <Clock size={20} />
+            </div>
+            <div>
+              <h3 className="text-sm font-bold text-white">Horarios Automáticos de Publicación</h3>
+              <p className="text-[11px] text-zinc-400">
+                Asigna automáticamente la hora al programar: 1ª publicación del día en la hora base y las siguientes cada X horas.
+              </p>
+            </div>
+          </div>
+
+          <label className="flex items-center gap-2 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={autoSlotsEnabled}
+              onChange={(e) => setAutoSlotsEnabled(e.target.checked)}
+              className="rounded accent-orange-500 w-4 h-4 cursor-pointer"
+            />
+            <span className="text-xs font-semibold text-white">
+              {autoSlotsEnabled ? 'Horario Automático Activo' : 'Activar Horario Automático'}
+            </span>
+          </label>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 mb-3">
+          <div>
+            <label className="text-xs font-semibold text-zinc-300 block mb-1">
+              Hora de la Primera Publicación (0 publicaciones en el día)
+            </label>
+            <input
+              type="time"
+              value={autoFirstHour}
+              onChange={(e) => setAutoFirstHour(e.target.value || '10:00')}
+              className="w-full rounded-xl px-3 py-2 text-xs text-white border border-white/10 focus:border-orange-500/50 outline-none bg-[#121111]"
+            />
+            <p className="text-[10px] text-zinc-400 mt-1">
+              Si el día tiene 0 publicaciones, el primer video se ubicará automáticamente a esta hora.
+            </p>
+          </div>
+
+          <div>
+            <label className="text-xs font-semibold text-zinc-300 block mb-1">
+              Intervalo Sucesivo entre Publicaciones (Horas)
+            </label>
+            <input
+              type="number"
+              min="1"
+              max="23"
+              value={autoIntervalHours}
+              onChange={(e) => setAutoIntervalHours(Math.max(1, Math.min(23, Number(e.target.value) || 5)))}
+              className="w-full rounded-xl px-3 py-2 text-xs text-white border border-white/10 focus:border-orange-500/50 outline-none bg-[#121111] font-mono"
+            />
+            <p className="text-[10px] text-zinc-400 mt-1">
+              Cada nueva publicación del mismo día se programará +{autoIntervalHours} horas después de la anterior.
+            </p>
+          </div>
+        </div>
+
+        <div className="p-2.5 rounded-xl bg-white/[0.03] border border-white/10 text-[11px] text-zinc-300 flex flex-wrap items-center gap-2">
+          <span className="text-orange-400 font-semibold">Vista previa del día:</span>
+          {(() => {
+            const [hStr, mStr] = (autoFirstHour || '10:00').split(':');
+            const baseMins = (Number(hStr) || 10) * 60 + (Number(mStr) || 0);
+            const step = Math.max(1, Number(autoIntervalHours) || 5) * 60;
+            const fmt = (mins: number) => {
+              const clamped = Math.min(23 * 60 + 55, mins);
+              return `${String(Math.floor(clamped / 60)).padStart(2, '0')}:${String(clamped % 60).padStart(2, '0')}`;
+            };
+            return (
+              <span className="font-mono text-white">
+                1ª: {fmt(baseMins)} → 2ª: {fmt(baseMins + step)} → 3ª: {fmt(baseMins + step * 2)}
+              </span>
+            );
+          })()}
+        </div>
       </GlassCard>
 
       {/* CARD 3.5: Vistas para Auto-Monetizar en Clipearte */}

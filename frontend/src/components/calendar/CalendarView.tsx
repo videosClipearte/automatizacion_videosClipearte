@@ -20,7 +20,6 @@ import { cn, formatViews, getStatusClass } from '@/lib/utils';
 import {
   isVideoFile,
   isImageFile,
-  replacePublicationVideo,
   updatePublicationThumbnail,
 } from '@/lib/services/driveService';
 import { getInternalDraggedFile, setInternalDraggedFile } from '@/lib/dragBridge';
@@ -203,11 +202,10 @@ export function CalendarView() {
       const openVideoId = store.selectedVideoId;
 
       // 1. Si el modal de detalles de una publicación está abierto:
+      // Solo se permite actualizar portada (imagen); el reemplazo de video únicamente está permitido en modo edición dentro del modal.
       if (openVideoId) {
         if (isImageFile(file)) {
           updatePublicationThumbnail(openVideoId, file);
-        } else {
-          replacePublicationVideo(openVideoId, file);
         }
         return;
       }
@@ -459,8 +457,12 @@ export function CalendarView() {
     openScheduleModal(targetDate, file);
   }, [clearDragState, openScheduleModal]);
 
-  // ── Drag handlers para tarjetas de publicaciones individuales (reemplazar video o cambiar portada) ──
+  // ── Drag handlers para tarjetas de publicaciones individuales (solo portada por imagen; reemplazo de video solo al editar) ──
   const handleVideoCardDragOver = useCallback((e: React.DragEvent, videoId: string) => {
+    const itemType = e.dataTransfer?.items?.[0]?.type || '';
+    if (!itemType.startsWith('image/')) {
+      return;
+    }
     e.preventDefault();
     e.stopPropagation();
     if (e.dataTransfer) {
@@ -468,10 +470,7 @@ export function CalendarView() {
     }
     if (dragTargetVideoId !== videoId) {
       setDragTargetVideoId(videoId);
-      const itemType = e.dataTransfer.items?.[0]?.type || '';
-      if (itemType.startsWith('image/')) setDragHoverFileType('image');
-      else if (itemType.startsWith('video/')) setDragHoverFileType('video');
-      else setDragHoverFileType(null);
+      setDragHoverFileType('image');
     }
   }, [dragTargetVideoId]);
 
@@ -488,18 +487,16 @@ export function CalendarView() {
   }, [dragTargetVideoId]);
 
   const handleVideoCardDrop = useCallback((e: React.DragEvent, video: Video) => {
+    const file = extractFileFromDrag(e);
+    if (!file || !isImageFile(file)) {
+      // No interceptar videos sobre tarjetas del calendario: no se reemplazan desde el calendario
+      clearDragState();
+      return;
+    }
     e.preventDefault();
     e.stopPropagation();
     clearDragState();
-
-    const file = extractFileFromDrag(e);
-    if (!file) return;
-
-    if (isImageFile(file)) {
-      updatePublicationThumbnail(video.id, file);
-    } else {
-      replacePublicationVideo(video.id, file);
-    }
+    updatePublicationThumbnail(video.id, file);
   }, [clearDragState]);
 
   // Fallback si se suelta en el contenedor general fuera de una celda específica
@@ -517,8 +514,6 @@ export function CalendarView() {
     if (openVideoId) {
       if (isImageFile(file)) {
         updatePublicationThumbnail(openVideoId, file);
-      } else {
-        replacePublicationVideo(openVideoId, file);
       }
       return;
     }
@@ -571,7 +566,7 @@ export function CalendarView() {
                   <FileVideo size={13} />
                 </div>
                 <span>
-                  <strong className="text-orange-400">Video detectado:</strong> Suéltalo en un día para programarlo, o sobre una publicación para reemplazarla.
+                  <strong className="text-orange-400">Video detectado:</strong> Suéltalo en un día para programarlo.
                 </span>
               </>
             )}

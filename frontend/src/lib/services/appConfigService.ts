@@ -38,6 +38,10 @@ export interface AppConfig {
   // YouTube Data API v3
   youtube_client_id: string;
   youtube_client_secret: string;
+  // Horarios automáticos de programación
+  auto_schedule_slots_enabled: boolean;
+  auto_schedule_first_hour: string;
+  auto_schedule_interval_hours: number;
   // Monetización Clipearte (https://clipearte.com/clipper/subir-clip)
   clipearte_auto_monetizar_activo: boolean;
   clipearte_auto_activado_desde: string;
@@ -79,6 +83,10 @@ const DEFAULT_CONFIG: AppConfig = {
   // YouTube Data API v3
   youtube_client_id: '',
   youtube_client_secret: '',
+  // Horarios automáticos de programación
+  auto_schedule_slots_enabled: true,
+  auto_schedule_first_hour: '10:00',
+  auto_schedule_interval_hours: 5,
   // Monetización Clipearte (desactivado por defecto para no subir videos previos de golpe)
   clipearte_auto_monetizar_activo: false,
   clipearte_auto_activado_desde: '',
@@ -101,12 +109,14 @@ export async function loadAppConfig(): Promise<AppConfig> {
   try {
     let data: any = null;
     let clipearteDbData: any = {};
+    let scheduleSlotsDbData: any = {};
     let dbError: any = null;
     try {
       const db = getSupabase();
-      const [res, clipRes] = await Promise.all([
+      const [res, clipRes, slotsRes] = await Promise.all([
         db.from('configuracion_app').select('*').eq('id', 'singleton').maybeSingle(),
         db.from('configuracion_app').select('alerta_plantilla_mensaje').eq('id', 'clipearte_config').maybeSingle(),
+        db.from('configuracion_app').select('alerta_plantilla_mensaje').eq('id', 'schedule_slots_config').maybeSingle(),
       ]);
       data = res.data;
       dbError = res.error;
@@ -114,6 +124,11 @@ export async function loadAppConfig(): Promise<AppConfig> {
       if (clipRes.data?.alerta_plantilla_mensaje) {
         try {
           clipearteDbData = JSON.parse(clipRes.data.alerta_plantilla_mensaje);
+        } catch {}
+      }
+      if (slotsRes.data?.alerta_plantilla_mensaje) {
+        try {
+          scheduleSlotsDbData = JSON.parse(slotsRes.data.alerta_plantilla_mensaje);
         } catch {}
       }
 
@@ -218,6 +233,25 @@ export async function loadAppConfig(): Promise<AppConfig> {
       // YouTube Data API v3
       youtube_client_id: ytClientId,
       youtube_client_secret: ytClientSecret,
+      // Horarios automáticos de programación
+      auto_schedule_slots_enabled: Boolean(
+        scheduleSlotsDbData?.auto_schedule_slots_enabled ??
+        localBackup?.auto_schedule_slots_enabled ??
+        true
+      ),
+      auto_schedule_first_hour: String(
+        scheduleSlotsDbData?.auto_schedule_first_hour ??
+        localBackup?.auto_schedule_first_hour ??
+        '10:00'
+      ),
+      auto_schedule_interval_hours: Math.max(
+        1,
+        Number(
+          scheduleSlotsDbData?.auto_schedule_interval_hours ??
+          localBackup?.auto_schedule_interval_hours ??
+          5
+        )
+      ),
       // Clipearte Auto-Monetización (desactivado por defecto)
       clipearte_auto_monetizar_activo: Boolean(
         clipearteDbData?.clipearte_auto_monetizar_activo ??
@@ -347,8 +381,31 @@ export async function saveAppConfig(updates: Partial<AppConfig>): Promise<{ succ
       );
     }
 
+    const scheduleSlotKeys: (keyof AppConfig)[] = [
+      'auto_schedule_slots_enabled',
+      'auto_schedule_first_hour',
+      'auto_schedule_interval_hours',
+    ];
+    const hasScheduleSlotUpdates = scheduleSlotKeys.some((k) => k in updates);
+    if (hasScheduleSlotUpdates) {
+      const currentSlotsObj: Record<string, any> = {};
+      for (const k of scheduleSlotKeys) {
+        currentSlotsObj[k] = (cachedConfig as any)?.[k] ?? (DEFAULT_CONFIG as any)[k];
+      }
+      await db.from('configuracion_app').upsert(
+        {
+          id: 'schedule_slots_config',
+          alerta_plantilla_mensaje: JSON.stringify(currentSlotsObj),
+        },
+        { onConflict: 'id' }
+      );
+    }
+
     const dbPayload: Record<string, any> = { id: 'singleton', ...updates };
     for (const k of clipearteKeys) {
+      delete dbPayload[k];
+    }
+    for (const k of scheduleSlotKeys) {
       delete dbPayload[k];
     }
 
@@ -410,5 +467,85 @@ export function getCachedConfig(): AppConfig {
  */
 export function clearConfigCache() {
   cachedConfig = null;
+}
+
+export interface AutoScheduleSlotResult {
+  time: string;
+  isFirstOfDay: boolean;
+  existingCount: number;
+}
+
+/**
+ * Calcula la hora automática de programación para un día (`yyyy-MM-dd`) y cuenta opcional:
+ * - Si hay 0 publicaciones ese día, asigna `firstHour` (por defecto '10:00').
+ * - Si ya existen publicaciones, suma `intervalHours` horas (por defecto 5h) después de la última publicación del día.
+ */
+export function computeAutoScheduleSlotTime(params: {
+  targetDateStr: string;
+  videos: Array<{ cuenta_id?: string; estado?: string; programado_para: Date | string }>;
+  accountId?: string;
+  accounts?: Array<{ id: string; username: string }>;
+  firstHour?: string;
+  intervalHours?: number;
+}): AutoScheduleSlotResult {
+  const {
+    targetDateStr,
+    videos,
+    accountId,
+    accounts = [],
+    firstHour = '10:00',
+    intervalHours = 5,
+  } = params;
+
+  const cleanFirstHour = /^\d{2}:\d{2}$/.test(firstHour) ? firstHour : '10:00';
+  const safeInterval = Math.max(1, Number(intervalHours) || 5);
+
+  let targetUsernameLower = '';
+  if (accountId && accounts.length > 0) {
+    const matched = accounts.find((a) => a.id === accountId);
+    if (matched) targetUsernameLower = matched.username.trim().replace(/^@/, '').toLowerCase();
+  }
+
+  const sameDayMinutes: number[] = [];
+  for (const v of videos) {
+    if (v.estado === 'CANCELADO') continue;
+
+    if (accountId) {
+      const vAccRaw = (v.cuenta_id || '').trim().replace(/^@/, '').toLowerCase();
+      const matchesAcc =
+        v.cuenta_id === accountId ||
+        (Boolean(targetUsernameLower) && vAccRaw === targetUsernameLower);
+      if (!matchesAcc) continue;
+    }
+
+    const d = new Date(v.programado_para);
+    if (isNaN(d.getTime())) continue;
+    const yyyy = d.getFullYear();
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const dd = String(d.getDate()).padStart(2, '0');
+    const vDateStr = `${yyyy}-${mm}-${dd}`;
+    if (vDateStr !== targetDateStr) continue;
+
+    sameDayMinutes.push(d.getHours() * 60 + d.getMinutes());
+  }
+
+  if (sameDayMinutes.length === 0) {
+    return {
+      time: cleanFirstHour,
+      isFirstOfDay: true,
+      existingCount: 0,
+    };
+  }
+
+  const maxMinutes = Math.max(...sameDayMinutes);
+  const nextMinutes = Math.min(23 * 60 + 55, maxMinutes + Math.round(safeInterval * 60));
+  const hh = String(Math.floor(nextMinutes / 60)).padStart(2, '0');
+  const min = String(nextMinutes % 60).padStart(2, '0');
+
+  return {
+    time: `${hh}:${min}`,
+    isFirstOfDay: false,
+    existingCount: sameDayMinutes.length,
+  };
 }
 

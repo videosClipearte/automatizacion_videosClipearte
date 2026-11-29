@@ -37,9 +37,9 @@ import { cn } from '@/lib/utils';
 import { format } from 'date-fns';
 import { es } from 'date-fns/locale';
 
-import { generateWithGemini, generateDescriptionFromAudio, generateDescriptionFromVideo, ExtractedSubtitlesJson } from '@/lib/services/geminiService';
+import { generateWithGemini, generateDescriptionFromAudio, generateDescriptionFromVideo, assembleDescriptionWithCampaignHashtags, ExtractedSubtitlesJson } from '@/lib/services/geminiService';
 import { extractAudioFromVideo, VideoAudioPayload } from '@/lib/services/videoAudioExtractorService';
-import { getCachedConfig, loadAppConfig } from '@/lib/services/appConfigService';
+import { getCachedConfig, loadAppConfig, computeAutoScheduleSlotTime, type AutoScheduleSlotResult } from '@/lib/services/appConfigService';
 import { AutoResizeTextarea } from '@/components/ui/AutoResizeTextarea';
 import {
   getGoogleDriveToken,
@@ -211,25 +211,66 @@ function ScheduleModalDialog() {
     };
   }, [thumbnailPreview]);
 
-  // Sincronizar fecha y hora con el horario local del dispositivo
+  // Sincronizar fecha y hora con el horario automático configurado (o la hora explícita de vista Día)
+  const hasUserEditedTimeRef = useRef(false);
+  const isExplicitHourRef = useRef(
+    Boolean(
+      scheduleModalDate &&
+        !(scheduleModalDate.getHours() === 0 && scheduleModalDate.getMinutes() === 0)
+    )
+  );
+  const [slotConfig, setSlotConfig] = useState<{
+    enabled: boolean;
+    firstHour: string;
+    intervalHours: number;
+  }>(() => {
+    const cached = getCachedConfig();
+    return {
+      enabled: cached.auto_schedule_slots_enabled ?? true,
+      firstHour: cached.auto_schedule_first_hour || '10:00',
+      intervalHours: Math.max(1, Number(cached.auto_schedule_interval_hours) || 5),
+    };
+  });
+  const [autoSlotInfo, setAutoSlotInfo] = useState<AutoScheduleSlotResult | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    loadAppConfig().then((cfg) => {
+      if (!active) return;
+      setSlotConfig({
+        enabled: cfg.auto_schedule_slots_enabled ?? true,
+        firstHour: cfg.auto_schedule_first_hour || '10:00',
+        intervalHours: Math.max(1, Number(cfg.auto_schedule_interval_hours) || 5),
+      });
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
   const getDeviceScheduleTime = useCallback((date?: Date | null): { fecha: string; hora: string } => {
     const now = new Date();
-    const deviceTime = format(now, 'HH:mm');
+    const fecha = date ? format(date, 'yyyy-MM-dd') : format(now, 'yyyy-MM-dd');
+    const isMidnight = !date || (date.getHours() === 0 && date.getMinutes() === 0);
 
-    if (!date) {
-      return {
-        fecha: format(now, 'yyyy-MM-dd'),
-        hora: deviceTime,
-      };
+    if (!isMidnight && date) {
+      return { fecha, hora: format(date, 'HH:mm') };
     }
 
-    const fecha = format(date, 'yyyy-MM-dd');
-    const isMidnight = date.getHours() === 0 && date.getMinutes() === 0;
-    // Si viene con 00:00 (por clic en celda del calendario), asignar la hora actual del dispositivo
-    const hora = isMidnight ? deviceTime : format(date, 'HH:mm');
+    if (slotConfig.enabled) {
+      const slot = computeAutoScheduleSlotTime({
+        targetDateStr: fecha,
+        videos,
+        accountId: selectedAccountId && selectedAccountId !== 'ALL' ? selectedAccountId : undefined,
+        accounts,
+        firstHour: slotConfig.firstHour,
+        intervalHours: slotConfig.intervalHours,
+      });
+      return { fecha, hora: slot.time };
+    }
 
-    return { fecha, hora };
-  }, []);
+    return { fecha, hora: format(now, 'HH:mm') };
+  }, [slotConfig, videos, selectedAccountId, accounts]);
 
   // Buscar campaña vinculada a la cuenta activa del filtro
   const defaultMatchingCampaign = useMemo(() => {
@@ -273,6 +314,27 @@ function ScheduleModalDialog() {
 
   const selectedCuentaId = watch('cuenta_id');
   const selectedCampanaId = watch('campana_id');
+  const watchedFecha = watch('fecha');
+
+  // Recalcular automáticamente la hora cuando cambia la fecha, cuenta o configuración de intervalos
+  useEffect(() => {
+    if (!slotConfig.enabled || hasUserEditedTimeRef.current || isExplicitHourRef.current) {
+      if (!slotConfig.enabled) setAutoSlotInfo(null);
+      return;
+    }
+    if (!watchedFecha) return;
+
+    const slot = computeAutoScheduleSlotTime({
+      targetDateStr: watchedFecha,
+      videos,
+      accountId: selectedCuentaId || undefined,
+      accounts,
+      firstHour: slotConfig.firstHour,
+      intervalHours: slotConfig.intervalHours,
+    });
+    setValue('hora', slot.time, { shouldValidate: true });
+    setAutoSlotInfo(slot);
+  }, [watchedFecha, selectedCuentaId, slotConfig, videos, accounts, setValue]);
 
   const selectedAccount = useMemo(() => {
     return accounts.find((a) => a.id === selectedCuentaId);
@@ -492,7 +554,7 @@ function ScheduleModalDialog() {
       .filter(Boolean)
       .join('\n') || 'Genera un copy atractivo con emojis y llamados a la acción.';
 
-    const hashtags = selectedCampaign?.hashtags_base || '#viral #trending';
+    const hashtags = selectedCampaign?.hashtags_base || '';
 
     // Cargar credenciales y modelo configurado en tiempo real desde Supabase (priorizando gemini-flash-lite-latest)
     const cfg = await loadAppConfig();
@@ -511,7 +573,9 @@ function ScheduleModalDialog() {
       `🚨 REGLAS OBLIGATORIAS DE LA CAMPAÑA:`,
       campaignRules,
       ``,
-      `HASHTAGS OBLIGATORIOS AL FINAL: ${hashtags}`,
+      hashtags
+        ? `REGLA DE HASHTAGS: NO escribas los hashtags obligatorios de campaña (${hashtags}), porque la aplicación los pegará automáticamente primero que los tuyos. Al final en una línea aparte, sugiere solo 2-4 hashtags adicionales relevantes decididos por ti.`
+        : `Al final de la descripción, sugiere de 2 a 4 hashtags relevantes decididos por ti.`,
     ].join('\n');
 
     const userPrompt = isYouTube
@@ -524,12 +588,14 @@ function ScheduleModalDialog() {
           `🚨 OBLIGATORIO: Debes aplicar estrictamente cada una de estas reglas de campaña:`,
           campaignRules,
           ``,
-          `Hashtags requeridos al final de la descripción: ${hashtags}`,
+          hashtags
+            ? `Hashtags: NO incluyas los hashtags de campaña (${hashtags}); la app los pegará automáticamente primero. Agrega al final solo 2-3 hashtags decididos por ti (ej. #shorts).`
+            : `Agrega al final 2-3 hashtags relevantes decididos por ti (ej. #shorts).`,
           ``,
-          `FORMATO DE SALIDA OBLIGATORIO (respeta exactamente estas dos secciones):`,
+          `FORMATO DE SALIDA OBLIGATORIO (respeta exactamente estas dos secciones y nunca dejes la descripción vacía):`,
           `TITULO_SHORT: [Escribe aquí únicamente el título para el Short de YouTube, sin comillas]`,
           `---DESCRIPCION---`,
-          `[Escribe aquí únicamente el texto final de la descripción listo para copiar y publicar, sin encabezados, con emojis y los hashtags al final]`,
+          `[Escribe aquí únicamente el texto final de la descripción listo para copiar y publicar, sin encabezados, con emojis y tus 2-3 hashtags al final]`,
         ].join('\n')
       : [
           `Crea la descripción para publicar en ${platform.toUpperCase()} del video: "${effectiveTitle}".`,
@@ -537,31 +603,33 @@ function ScheduleModalDialog() {
           `🚨 OBLIGATORIO: Debes aplicar estrictamente cada una de estas reglas de campaña:`,
           campaignRules,
           ``,
-          `Hashtags requeridos al final: ${hashtags}`,
+          hashtags
+            ? `Hashtags: NO escribas los hashtags obligatorios de campaña (${hashtags}), la aplicación los pegará automáticamente al inicio de la línea de hashtags. Al final de tu respuesta, escribe únicamente de 2 a 4 hashtags adicionales decididos por ti.`
+            : `Al final agrega de 2 a 4 hashtags relevantes decididos por ti.`,
           ``,
           `FORMATO DE SALIDA:`,
-          `- Genera ÚNICAMENTE el texto final listo para copiar y publicar.`,
+          `- Genera ÚNICAMENTE el texto final listo para copiar y publicar (nunca vacío).`,
           `- No agregues introducciones, comentarios, comillas ni encabezados como "Copy:".`,
           `- NUNCA agregues el nombre del archivo ni el título técnico del archivo como encabezado ni en la primera línea.`,
-          `- Incluye emojis adecuados y los hashtags requeridos al final.`,
+          `- Incluye emojis adecuados y al final únicamente tus hashtags sugeridos.`,
         ].join('\n');
 
     if (!apiKey) {
       // Fallback si no hay clave API configurada
       setAiFeedback('⚠️ Configura tu Gemini API Key en Settings → Integraciones para redacción con IA.');
-      let fallbackCopy = '';
+      let fallbackBody = '';
       if (platform === 'tiktok') {
-        fallbackCopy = `🔥 Descubre este contenido imperdible. ${campaignRules.slice(0, 80)} ¿Qué opinas? 👇 ${hashtags} #fyp`;
+        fallbackBody = `🔥 Descubre este contenido imperdible. ${campaignRules.slice(0, 80)} ¿Qué opinas? 👇\n#fyp #viral`;
       } else if (platform === 'youtube') {
-        fallbackCopy = `⚡ Contenido exclusivo en formato corto. ${campaignRules.slice(0, 80)} ¡Suscríbete al canal! ${hashtags} #shorts`;
+        fallbackBody = `⚡ Contenido exclusivo en formato corto. ${campaignRules.slice(0, 80)} ¡Suscríbete al canal!\n#shorts`;
         const fallbackYtTitle = `¡No creerás esto sobre ${effectiveTitle}! 🔥`.slice(0, 85);
         setShortTitle(fallbackYtTitle);
       } else if (platform === 'facebook') {
-        fallbackCopy = `📢 ¡Hola a todos! Les compartimos nuestro nuevo video. ${campaignRules.slice(0, 90)} Déjanos tu opinión 👇 ${hashtags}`;
+        fallbackBody = `📢 ¡Hola a todos! Les compartimos nuestro nuevo video. ${campaignRules.slice(0, 90)} Déjanos tu opinión 👇\n#reels #comunidad`;
       } else {
-        fallbackCopy = `✨ Nuevo contenido para nuestra comunidad ✨\n\n${campaignRules.slice(0, 90)}\n\nGuarda este Reel y compártelo 📌🔥\n\n${hashtags}`;
+        fallbackBody = `✨ Nuevo contenido para nuestra comunidad ✨\n\n${campaignRules.slice(0, 90)}\n\nGuarda este Reel y compártelo 📌🔥\n#reels #viral`;
       }
-      setValue('descripcion', fallbackCopy);
+      setValue('descripcion', assembleDescriptionWithCampaignHashtags(fallbackBody, hashtags, platform));
       setGeneratingAI(false);
       return;
     }
@@ -627,7 +695,7 @@ function ScheduleModalDialog() {
             );
           }
 
-          if (res?.success && res?.text) {
+          if (res?.success && res?.text?.trim()) {
             break;
           }
 
@@ -640,8 +708,9 @@ function ScheduleModalDialog() {
         }
       }
 
-      if (res?.success && res?.text) {
-        setValue('descripcion', res.text);
+      if (res?.success && res?.text?.trim()) {
+        const finalDescription = assembleDescriptionWithCampaignHashtags(res.text, hashtags, platform);
+        setValue('descripcion', finalDescription);
         if (isYouTube) {
           if (res.youtubeTitle) {
             setShortTitle(res.youtubeTitle.slice(0, 100));
@@ -1796,11 +1865,29 @@ function ScheduleModalDialog() {
                 <TimePicker
                   label="Hora de Envío"
                   value={watch('hora')}
-                  onChange={(v) => setValue('hora', v, { shouldValidate: true })}
-                  onSetNow={() => setValue('hora', format(new Date(), 'HH:mm'), { shouldValidate: true })}
+                  onChange={(v) => {
+                    hasUserEditedTimeRef.current = true;
+                    setAutoSlotInfo(null);
+                    setValue('hora', v, { shouldValidate: true });
+                  }}
+                  onSetNow={() => {
+                    hasUserEditedTimeRef.current = true;
+                    setAutoSlotInfo(null);
+                    setValue('hora', format(new Date(), 'HH:mm'), { shouldValidate: true });
+                  }}
                   error={errors.hora?.message}
                 />
               </div>
+              {autoSlotInfo && (
+                <p className="text-[10px] text-orange-300/90 -mt-1.5 flex items-center gap-1">
+                  <Clock size={10} className="text-orange-400 shrink-0" />
+                  <span>
+                    {autoSlotInfo.isFirstOfDay
+                      ? `Horario automático: 1ª publicación del día (${autoSlotInfo.time})`
+                      : `Horario automático: +${slotConfig.intervalHours}h tras la última publicación del día (${autoSlotInfo.time})`}
+                  </span>
+                </p>
+              )}
 
               {/* Description — auto-expandible hasta 150px */}
               <div>
