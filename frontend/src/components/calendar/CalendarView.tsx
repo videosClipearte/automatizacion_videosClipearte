@@ -212,7 +212,9 @@ export function CalendarView() {
 
       // 2. Si no hay modal abierto y se suelta en cualquier parte de la pantalla:
       if (isVideoFile(file)) {
-        openScheduleModal(currentDateRef.current, file);
+        const dropDay = new Date(currentDateRef.current);
+        dropDay.setHours(0, 0, 0, 0);
+        openScheduleModal(dropDay, file);
       } else if (isImageFile(file)) {
         // Si se soltó una imagen, buscar si hay una publicación de YouTube reciente o abrir modal
         const todayStr = format(currentDateRef.current, 'yyyy-MM-dd');
@@ -446,12 +448,11 @@ export function CalendarView() {
     if (!file) return;
 
     const targetDate = new Date(day);
-    const now = new Date();
     if (typeof hour === 'number') {
       targetDate.setHours(hour, 0, 0, 0);
     } else {
-      // Mantiene la hora actual del dispositivo si no se especificó hora
-      targetDate.setHours(now.getHours(), now.getMinutes(), 0, 0);
+      // Dejar en 00:00 para que ScheduleModal aplique automáticamente el horario configurado (1ª hora o +intervalo)
+      targetDate.setHours(0, 0, 0, 0);
     }
 
     openScheduleModal(targetDate, file);
@@ -532,7 +533,9 @@ export function CalendarView() {
       }
     }
 
-    openScheduleModal(currentDate, file);
+    const dropDay = new Date(currentDate);
+    dropDay.setHours(0, 0, 0, 0);
+    openScheduleModal(dropDay, file);
   }, [clearDragState, currentDate, openScheduleModal]);
 
   return (
