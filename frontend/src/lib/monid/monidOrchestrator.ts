@@ -233,24 +233,34 @@ async function resolveSelectiveVideoEvidence(
     };
   }
 
-  const [transcriptSegments, topComments] = await Promise.all([
+  const transcriptSegments =
     cached && cached.transcriptSegments.length > 0
-      ? Promise.resolve(cached.transcriptSegments)
-      : client.fetchVideoTranscript(video.tiktokVideoId, video.postUrl).catch(() => []),
-    cached && cached.topComments.length > 0
-      ? Promise.resolve(cached.topComments)
-      : client.fetchVideoComments(video.tiktokVideoId, video.postUrl, 25).catch(() => []),
-  ]);
+      ? cached.transcriptSegments
+      : await client.fetchVideoTranscript(video.tiktokVideoId, video.postUrl).catch(() => []);
 
-  await storage.saveVideoIntelCache({
-    tiktokVideoId: video.tiktokVideoId,
-    cuentaId,
-    transcriptSegments,
-    topComments,
-    transcriptFetchedAt: now.toISOString(),
-    commentsFetchedAt: now.toISOString(),
-    expiresAt: new Date(now.getTime() + COMMENTS_CACHE_TTL_MS).toISOString(),
-  });
+  // Pausa breve secuencial para no disparar RATE_LIMITED por llamadas simultáneas
+  if (!cached || cached.topComments.length === 0) {
+    await pauseMs(300);
+  }
+
+  const topComments =
+    cached && cached.topComments.length > 0
+      ? cached.topComments
+      : await client.fetchVideoComments(video.tiktokVideoId, video.postUrl, 20).catch(() => []);
+
+  // Solo cachear con TTL de 7 días si realmente se obtuvo al menos 1 dato.
+  // Si ambos fallaron (ej. RATE_LIMITED temporal), NO envenenar la caché con arrays vacíos.
+  if (transcriptSegments.length > 0 || topComments.length > 0) {
+    await storage.saveVideoIntelCache({
+      tiktokVideoId: video.tiktokVideoId,
+      cuentaId,
+      transcriptSegments,
+      topComments,
+      transcriptFetchedAt: now.toISOString(),
+      commentsFetchedAt: now.toISOString(),
+      expiresAt: new Date(now.getTime() + COMMENTS_CACHE_TTL_MS).toISOString(),
+    });
+  }
 
   return {
     role,
@@ -510,7 +520,6 @@ export async function runAccountGrowthCycle(params: {
 
     const searchDedupKey = `audit_search:${derivedTopicQuery.toLowerCase()}`;
     const searchCacheKey = `__search__:${derivedTopicQuery.toLowerCase()}`;
-    const alreadySearchedToday = await storage.hasDedupHit(searchDedupKey, now);
 
     let bestEvidence: VideoDeepEvidence | null = null;
     let worstEvidence: VideoDeepEvidence | null = null;
@@ -554,7 +563,7 @@ export async function runAccountGrowthCycle(params: {
         ).catch(() => null);
       }
 
-      if (searchResults.length === 0 && !alreadySearchedToday) {
+      if (searchResults.length === 0) {
         await pauseMs(350);
         searchResults = await client
           .run<any>({

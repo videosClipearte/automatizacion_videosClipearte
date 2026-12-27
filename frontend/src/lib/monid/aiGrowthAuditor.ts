@@ -185,12 +185,16 @@ export function precomputeSampleFacts(
   );
 
   // Señal de demanda del nicho (/free/tiktok/search)
+  const engRefPct = Number(computeMedian(engRates).toFixed(2));
+  const shareRefPct = Number(computeMedian(shareRates).toFixed(3));
+  const commRefPct = Number(computeMedian(commentRates).toFixed(3));
   let nicheDemandSignal: CohortStats['niche_search_signal'] = {
     query_used: nicheSearch?.queryUsed || '',
     demand_verdict: 'unverified',
     reference_median_views: 0,
-    diagnosis:
-      'Sin cruce activo con /free/tiktok/search en este ciclo; no es posible separar tema frío vs. empaque externo.',
+    diagnosis: `Cruce externo pendiente — análisis interno de audiencia: engagement mediano ${engRefPct}% (${
+      engRefPct >= 4 ? 'en rango sano 4–8%' : 'bajo el rango sano 4–8%'
+    }), Share/View ${shareRefPct}% y Comment/View ${commRefPct}%.`,
   };
 
   if (nicheSearch && nicheSearch.results.length > 0) {
