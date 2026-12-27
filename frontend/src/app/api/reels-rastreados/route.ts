@@ -62,9 +62,33 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'No se encontraron URLs válidas de TikTok o Instagram' }, { status: 400 });
     }
 
-    // Fetch paralelo de cada URL
+    // Procesar cada URL:
+    // - TikTok: vía Monid Free Social API ($0.00, sin scraping HTML bloqueado por WAF)
+    // - Instagram: extracción ligera OpenGraph
+    const { MonidClient } = await import('@/lib/monid/monidClient');
+    const { buildMonidRuntimeConfig } = await import('@/lib/monid/monidOrchestrator');
+    const { SupabaseMonidStorage } = await import('@/lib/monid/monidQuotaStore');
+    const { applyMonotonicViewsUpdate } = await import('@/lib/monid/anomalyEngine');
+
+    const { monidConfig } = await buildMonidRuntimeConfig();
+    const effectiveDryRun = monidConfig.dryRun || !monidConfig.apiKey;
+    const monidClient = new MonidClient({
+      storage: new SupabaseMonidStorage(),
+      config: { ...monidConfig, dryRun: effectiveDryRun },
+    });
+
+    const db = getSupabase();
+    const { data: existingTracked } = await db
+      .from('reels_rastreados')
+      .select('url, vistas, likes, comentarios')
+      .eq('cuenta_id', cuenta_id)
+      .in('url', cleanUrls);
+    const existingByUrl = new Map<string, any>();
+    (existingTracked || []).forEach((row: any) => existingByUrl.set(row.url, row));
+
     const results = await Promise.allSettled(
       cleanUrls.map(async (url) => {
+        const prev = existingByUrl.get(url);
         const base: {
           cuenta_id: string;
           url: string;
@@ -75,62 +99,70 @@ export async function POST(req: NextRequest) {
           likes: number;
           comentarios: number;
           fecha_actualizacion: string;
+          fecha_publicacion?: string;
         } = {
           cuenta_id,
           url,
           plataforma,
           descripcion: '',
           titulo: '',
-          vistas: 0,
-          likes: 0,
-          comentarios: 0,
+          vistas: Number(prev?.vistas) || 0,
+          likes: Number(prev?.likes) || 0,
+          comentarios: Number(prev?.comentarios) || 0,
           fecha_actualizacion: new Date().toISOString(),
         };
 
         try {
-          const res = await fetch(url, {
-            headers: BROWSER_HEADERS,
-            signal: AbortSignal.timeout(10000),
-          });
+          if (url.toLowerCase().includes('tiktok.com')) {
+            const single = await monidClient.fetchSingleTikTokVideo(url, 'tiktok', 'MANUAL_RESCAN');
+            base.vistas = applyMonotonicViewsUpdate(base.vistas, single.views);
+            base.likes = applyMonotonicViewsUpdate(base.likes, single.likes);
+            base.comentarios = applyMonotonicViewsUpdate(base.comentarios, single.comments);
+            base.descripcion = (single.caption || '').slice(0, 500);
+            base.titulo = (single.caption || '').slice(0, 90);
+            if (single.publishedAt) base.fecha_publicacion = single.publishedAt;
+          } else {
+            const res = await fetch(url, {
+              headers: BROWSER_HEADERS,
+              signal: AbortSignal.timeout(10000),
+            });
 
-          if (res.ok) {
-            const html = await res.text();
+            if (res.ok) {
+              const html = await res.text();
+              const playMatch = html.match(/"playCount"\s*:\s*(\d+)/);
+              const diggMatch = html.match(/"diggCount"\s*:\s*(\d+)/);
+              const commentMatch = html.match(/"commentCount"\s*:\s*(\d+)/);
+              const descMatch = html.match(/"desc"\s*:\s*"((?:[^"\\]|\\.)*)"/);
+              const ogTitle = html.match(/<meta property="og:title" content="([^"]+)"/i);
+              const ogDesc = html.match(/<meta property="og:description" content="([^"]+)"/i);
+              const tsMatch = html.match(/"createTime"\s*:\s*(\d+)/);
 
-            // Extraer métricas del JSON embebido en la página
-            const playMatch = html.match(/"playCount"\s*:\s*(\d+)/);
-            const diggMatch = html.match(/"diggCount"\s*:\s*(\d+)/);
-            const commentMatch = html.match(/"commentCount"\s*:\s*(\d+)/);
-            const descMatch = html.match(/"desc"\s*:\s*"((?:[^"\\]|\\.)*)"/);
-            const ogTitle = html.match(/<meta property="og:title" content="([^"]+)"/i);
-            const ogDesc = html.match(/<meta property="og:description" content="([^"]+)"/i);
-            const tsMatch = html.match(/"createTime"\s*:\s*(\d+)/);
+              if (playMatch) base.vistas = applyMonotonicViewsUpdate(base.vistas, parseInt(playMatch[1], 10));
+              if (diggMatch) base.likes = applyMonotonicViewsUpdate(base.likes, parseInt(diggMatch[1], 10));
+              if (commentMatch) base.comentarios = applyMonotonicViewsUpdate(base.comentarios, parseInt(commentMatch[1], 10));
 
-            if (playMatch) base.vistas = parseInt(playMatch[1], 10);
-            if (diggMatch) base.likes = parseInt(diggMatch[1], 10);
-            if (commentMatch) base.comentarios = parseInt(commentMatch[1], 10);
+              if (descMatch) {
+                base.descripcion = descMatch[1]
+                  .replace(/\\n/g, ' ')
+                  .replace(/\\"/g, '"')
+                  .trim()
+                  .slice(0, 500);
+              } else if (ogDesc) {
+                base.descripcion = ogDesc[1].trim().slice(0, 500);
+              }
 
-            if (descMatch) {
-              base.descripcion = descMatch[1]
-                .replace(/\\n/g, ' ')
-                .replace(/\\"/g, '"')
-                .trim()
-                .slice(0, 500);
-            } else if (ogDesc) {
-              base.descripcion = ogDesc[1].trim().slice(0, 500);
-            }
+              base.titulo = ogTitle ? ogTitle[1].trim().slice(0, 200) : '';
 
-            base.titulo = ogTitle ? ogTitle[1].trim().slice(0, 200) : '';
-
-            if (tsMatch) {
-              const ts = parseInt(tsMatch[1], 10);
-              if (!isNaN(ts) && ts > 0) {
-                // @ts-ignore
-                base.fecha_publicacion = new Date(ts * 1000).toISOString();
+              if (tsMatch) {
+                const ts = parseInt(tsMatch[1], 10);
+                if (!isNaN(ts) && ts > 0) {
+                  base.fecha_publicacion = new Date(ts * 1000).toISOString();
+                }
               }
             }
           }
         } catch {
-          // Si falla el fetch, guardamos la URL igual sin métricas para que el usuario pueda editarla
+          // Si falla la consulta externa, conservamos la URL y las vistas previas (Math.max)
         }
 
         return base;
@@ -138,7 +170,6 @@ export async function POST(req: NextRequest) {
     );
 
     // Upsert en Supabase (única por cuenta_id + url)
-    const db = getSupabase();
     const rows = results
       .filter((r) => r.status === 'fulfilled')
       .map((r) => (r as PromiseFulfilledResult<typeof results[0] extends PromiseFulfilledResult<infer T> ? T : never>).value);

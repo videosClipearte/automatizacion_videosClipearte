@@ -135,7 +135,56 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const scrapeRes = await scrapePostUrl(urlToScrape, { bypassCache: true });
+    const isTikTokUrl = urlToScrape.toLowerCase().includes('tiktok.com');
+    let scrapeRes: {
+      scraped: boolean;
+      httpStatus: number;
+      metrics: {
+        vistas: number;
+        likes: number;
+        comentarios: number;
+        compartidos: number;
+        guardados: number;
+        descripcion: string;
+        titulo: string;
+        fecha_publicacion: string | null;
+        resolvedUrl?: string;
+      };
+    };
+
+    if (isTikTokUrl) {
+      try {
+        const { MonidClient } = await import('@/lib/monid/monidClient');
+        const { buildMonidRuntimeConfig } = await import('@/lib/monid/monidOrchestrator');
+        const { SupabaseMonidStorage } = await import('@/lib/monid/monidQuotaStore');
+        const { monidConfig } = await buildMonidRuntimeConfig();
+        const effectiveDryRun = monidConfig.dryRun || !monidConfig.apiKey;
+        const client = new MonidClient({
+          storage: new SupabaseMonidStorage(),
+          config: { ...monidConfig, dryRun: effectiveDryRun },
+        });
+        const single = await client.fetchSingleTikTokVideo(urlToScrape, 'tiktok', 'MANUAL_RESCAN');
+        scrapeRes = {
+          scraped: !effectiveDryRun && single.views > 0,
+          httpStatus: 200,
+          metrics: {
+            vistas: single.views || 0,
+            likes: single.likes || 0,
+            comentarios: single.comments || 0,
+            compartidos: single.shares || 0,
+            guardados: single.saves || 0,
+            descripcion: single.caption || '',
+            titulo: single.caption ? single.caption.slice(0, 90) : '',
+            fecha_publicacion: single.publishedAt,
+            resolvedUrl: single.postUrl || urlToScrape,
+          },
+        };
+      } catch {
+        scrapeRes = await scrapePostUrl(urlToScrape, { bypassCache: true });
+      }
+    } else {
+      scrapeRes = await scrapePostUrl(urlToScrape, { bypassCache: true });
+    }
     const scrapedViews = scrapeRes.metrics.vistas > 0 ? scrapeRes.metrics.vistas : 0;
     let bestView: number | null = scrapedViews > 0 ? scrapedViews : null;
     let updatedInDb = false;
