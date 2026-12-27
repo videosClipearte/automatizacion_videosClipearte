@@ -263,7 +263,10 @@ export interface AccountGrowthCycleResult {
   updatedPublications: number;
   quota: MonidQuotaSnapshot;
   fromDryRun: boolean;
+  rateLimitNotice?: string | null;
 }
+
+const pauseMs = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /**
  * Ejecuta el pipeline completo de Etapas 1 → 2 → 3 para una cuenta TikTok:
@@ -297,43 +300,139 @@ export async function runAccountGrowthCycle(params: {
   const now = new Date();
   const { utcDay } = getUtcDayAndHour(now);
   const cleanHandle = params.handle.replace(/^@/, '').trim();
+  let rateLimitNotice: string | null = null;
 
-  // Etapa 1: Perfil + 20 reels juntos en 1 sola llamada gratuita ($0.00)
-  const [profileRaw, videosRaw] = await Promise.all([
-    client.fetchTikTokProfile(cleanHandle, 'DAILY_INGEST'),
-    client.fetchTikTokAccountVideos(cleanHandle, 'DAILY_INGEST', MONID_VIDEOS_PER_CALL),
-  ]);
-
-  const batch20Videos = videosRaw.slice(0, MONID_VIDEOS_PER_CALL);
-
-  const { matchedPubByTikTokId, updatedPublications } = await syncMonidVideosToCoreTables({
-    cuentaId: params.cuentaId,
-    platform: 'tiktok',
-    videos: batch20Videos,
-    fromDryRun: effectiveDryRun,
-  });
-
-  const recentSnapshots: VideoSnapshotRecord[] = batch20Videos.map((v) => {
-    const denom = Math.max(v.views, 1);
-    return {
-      ...v,
-      cuentaId: params.cuentaId,
-      publicacionId: matchedPubByTikTokId.get(v.tiktokVideoId) || null,
-      snapshotDate: utcDay,
-      engagementRate: Number(
-        ((v.likes + v.comments + v.shares + v.saves) / denom).toFixed(6)
-      ),
-      sourceEndpoint: '/free/tiktok/videos',
-    };
-  });
-
+  // Cargar historial previo en BD para respaldo inmediato si Monid devuelve RATE_LIMITED
   const historicalSnapshots = await storage.getSnapshotsByAccount(
     params.cuentaId,
     Math.max(15, monidConfig.anomalyWindowN * 2)
   );
+  const cachedProfile = await storage.getAccountProfile(params.cuentaId);
 
-  if (!effectiveDryRun) {
-    await storage.saveVideoSnapshots(recentSnapshots);
+  // Etapa 1: Llamadas SECUENCIALES (no ráfaga paralela) para no activar RATE_LIMITED en Monid
+  let profileRaw = cachedProfile || {
+    handle: cleanHandle,
+    nickname: cleanHandle,
+    bio: '',
+    avatarUrl: '',
+    followerCount: 0,
+    heartCount: 0,
+    videoCount: 0,
+  };
+
+  let batch20Videos: NormalizedTikTokVideo[] = [];
+  let gotFreshVideos = false;
+
+  try {
+    const fetchedVideos = await client.fetchTikTokAccountVideos(
+      cleanHandle,
+      'DAILY_INGEST',
+      MONID_VIDEOS_PER_CALL
+    );
+    batch20Videos = fetchedVideos.slice(0, MONID_VIDEOS_PER_CALL);
+    gotFreshVideos = batch20Videos.length > 0;
+  } catch (vidErr: any) {
+    if (vidErr?.code === 'RATE_LIMITED') {
+      rateLimitNotice =
+        vidErr?.message ||
+        'Monid en RATE_LIMITED temporal. Se usaron datos guardados en BD (0 llamadas extra).';
+    } else {
+      throw vidErr;
+    }
+  }
+
+  // Solo pedir perfil si no estamos en RATE_LIMITED (1 llamada extra con respiro)
+  if (!rateLimitNotice) {
+    try {
+      await pauseMs(350);
+      profileRaw = await client.fetchTikTokProfile(cleanHandle, 'DAILY_INGEST');
+    } catch (profErr: any) {
+      if (profErr?.code === 'RATE_LIMITED') {
+        rateLimitNotice =
+          profErr?.message ||
+          'Perfil en caché por RATE_LIMITED temporal de Monid.';
+      }
+    }
+  }
+
+  let matchedPubByTikTokId = new Map<string, string>();
+  let updatedPublications = 0;
+  let recentSnapshots: VideoSnapshotRecord[] = [];
+
+  if (gotFreshVideos) {
+    const syncRes = await syncMonidVideosToCoreTables({
+      cuentaId: params.cuentaId,
+      platform: 'tiktok',
+      videos: batch20Videos,
+      fromDryRun: effectiveDryRun,
+    });
+    matchedPubByTikTokId = syncRes.matchedPubByTikTokId;
+    updatedPublications = syncRes.updatedPublications;
+
+    recentSnapshots = batch20Videos.map((v) => {
+      const denom = Math.max(v.views, 1);
+      return {
+        ...v,
+        cuentaId: params.cuentaId,
+        publicacionId: matchedPubByTikTokId.get(v.tiktokVideoId) || null,
+        snapshotDate: utcDay,
+        engagementRate: Number(
+          ((v.likes + v.comments + v.shares + v.saves) / denom).toFixed(6)
+        ),
+        sourceEndpoint: '/free/tiktok/videos',
+      };
+    });
+
+    if (!effectiveDryRun) {
+      await storage.saveVideoSnapshots(recentSnapshots);
+    }
+  } else if (historicalSnapshots.length > 0) {
+    // Respaldo 1: usar snapshots ya guardados en Supabase (0 llamadas extra a Monid)
+    recentSnapshots = historicalSnapshots.slice(0, MONID_VIDEOS_PER_CALL);
+  } else {
+    // Respaldo 2: usar reels_rastreados de la cuenta si aún no hay snapshots de Monid
+    try {
+      const db = getSupabase();
+      const { data: trackedRows } = await db
+        .from('reels_rastreados')
+        .select('*')
+        .eq('cuenta_id', params.cuentaId)
+        .order('fecha_publicacion', { ascending: false, nullsFirst: false })
+        .limit(MONID_VIDEOS_PER_CALL);
+      if (Array.isArray(trackedRows) && trackedRows.length > 0) {
+        recentSnapshots = trackedRows.map((tr: any) => {
+          const views = Number(tr.vistas) || 0;
+          const likes = Number(tr.likes) || 0;
+          const comments = Number(tr.comentarios) || 0;
+          const tid = extractTikTokVideoId(tr.url || '') || String(tr.id);
+          return {
+            cuentaId: params.cuentaId,
+            publicacionId: tr.publicacion_id || null,
+            tiktokVideoId: tid,
+            snapshotDate: utcDay,
+            postUrl: tr.url || '',
+            caption: tr.descripcion || tr.titulo || '',
+            coverUrl: '',
+            durationSec: 24,
+            publishedAt: tr.fecha_publicacion || tr.fecha_registro || null,
+            views,
+            likes,
+            comments,
+            shares: 0,
+            saves: 0,
+            engagementRate: Number(((likes + comments) / Math.max(views, 1)).toFixed(6)),
+            sourceEndpoint: 'reels_rastreados_fallback',
+          };
+        });
+      }
+    } catch {}
+  }
+
+  // Si seguimos sin ningún dato real ni cacheado y Monid sigue en RATE_LIMITED, devolver error claro
+  if (recentSnapshots.length === 0 && rateLimitNotice) {
+    const err: any = new Error(rateLimitNotice);
+    err.code = 'RATE_LIMITED';
+    throw err;
   }
 
   // Etapa 2: Filtro estadístico de anomalías (0 llamadas extra)
@@ -383,58 +482,95 @@ export async function runAccountGrowthCycle(params: {
     const searchDedupKey = `audit_search:${derivedTopicQuery.toLowerCase()}`;
     const alreadySearchedToday = await storage.hasDedupHit(searchDedupKey, now);
 
-    const [bestEvidence, worstEvidence, searchResults] = await Promise.all([
-      resolveSelectiveVideoEvidence(
+    let bestEvidence: VideoDeepEvidence | null = null;
+    let worstEvidence: VideoDeepEvidence | null = null;
+    let searchResults: NormalizedTikTokVideo[] = [];
+
+    // Ejecutar Etapa 3 de forma SECUENCIAL con pausa corta para evitar disparar RATE_LIMITED por ráfaga
+    if (!rateLimitNotice) {
+      bestEvidence = await resolveSelectiveVideoEvidence(
         client,
         storage,
         params.cuentaId,
         'BEST',
         anomalyEval.bestVideo,
         now
-      ),
-      anomalyEval.worstVideo &&
-      anomalyEval.worstVideo.tiktokVideoId !== anomalyEval.bestVideo?.tiktokVideoId
-        ? resolveSelectiveVideoEvidence(
-            client,
-            storage,
-            params.cuentaId,
-            'WORST',
-            anomalyEval.worstVideo,
-            now
+      ).catch(() => null);
+
+      if (
+        anomalyEval.worstVideo &&
+        anomalyEval.worstVideo.tiktokVideoId !== anomalyEval.bestVideo?.tiktokVideoId
+      ) {
+        await pauseMs(350);
+        worstEvidence = await resolveSelectiveVideoEvidence(
+          client,
+          storage,
+          params.cuentaId,
+          'WORST',
+          anomalyEval.worstVideo,
+          now
+        ).catch(() => null);
+      }
+
+      if (!alreadySearchedToday) {
+        await pauseMs(350);
+        searchResults = await client
+          .run<any>({
+            endpoint: '/free/tiktok/search',
+            provider: 'sft',
+            params: { query: derivedTopicQuery, keyword: derivedTopicQuery, count: 5, limit: 5 },
+            runContext: 'SELECTIVE_AUDIT',
+            dedupKey: searchDedupKey,
+          })
+          .then((r) => {
+            const arr: any[] = Array.isArray(r.data?.videos)
+              ? r.data.videos
+              : Array.isArray(r.data)
+              ? r.data
+              : [];
+            return arr.map((it) => ({
+              tiktokVideoId: String(it?.id || ''),
+              postUrl: String(it?.url || ''),
+              caption: String(it?.desc || ''),
+              coverUrl: '',
+              durationSec: Number(it?.video?.duration ?? 0) || 0,
+              publishedAt: null,
+              views: Number(it?.stats?.playCount ?? it?.views ?? 0) || 0,
+              likes: Number(it?.stats?.diggCount ?? 0) || 0,
+              comments: Number(it?.stats?.commentCount ?? 0) || 0,
+              shares: Number(it?.stats?.shareCount ?? 0) || 0,
+              saves: 0,
+            }));
+          })
+          .catch(() => []);
+      }
+    } else {
+      // Si Monid está en RATE_LIMITED, usar cualquier evidencia ya cacheada en BD sin gastar llamadas
+      bestEvidence = anomalyEval.bestVideo
+        ? await storage.getVideoIntelCache(anomalyEval.bestVideo.tiktokVideoId, now).then((c) =>
+            c
+              ? {
+                  role: 'BEST' as const,
+                  video: anomalyEval.bestVideo!,
+                  transcriptSegments: c.transcriptSegments,
+                  topComments: c.topComments,
+                }
+              : null
           )
-        : Promise.resolve(null),
-      alreadySearchedToday
-        ? Promise.resolve([])
-        : client
-            .run<any>({
-              endpoint: '/free/tiktok/search',
-              provider: 'sft',
-              params: { query: derivedTopicQuery, keyword: derivedTopicQuery, count: 5, limit: 5 },
-              runContext: 'SELECTIVE_AUDIT',
-              dedupKey: searchDedupKey,
-            })
-            .then((r) => {
-              const arr: any[] = Array.isArray(r.data?.videos)
-                ? r.data.videos
-                : Array.isArray(r.data)
-                ? r.data
-                : [];
-              return arr.map((it) => ({
-                tiktokVideoId: String(it?.id || ''),
-                postUrl: String(it?.url || ''),
-                caption: String(it?.desc || ''),
-                coverUrl: '',
-                durationSec: Number(it?.video?.duration ?? 0) || 0,
-                publishedAt: null,
-                views: Number(it?.stats?.playCount ?? it?.views ?? 0) || 0,
-                likes: Number(it?.stats?.diggCount ?? 0) || 0,
-                comments: Number(it?.stats?.commentCount ?? 0) || 0,
-                shares: Number(it?.stats?.shareCount ?? 0) || 0,
-                saves: 0,
-              }));
-            })
-            .catch(() => []),
-    ]);
+        : null;
+      worstEvidence = anomalyEval.worstVideo
+        ? await storage.getVideoIntelCache(anomalyEval.worstVideo.tiktokVideoId, now).then((c) =>
+            c
+              ? {
+                  role: 'WORST' as const,
+                  video: anomalyEval.worstVideo!,
+                  transcriptSegments: c.transcriptSegments,
+                  topComments: c.topComments,
+                }
+              : null
+          )
+        : null;
+    }
 
     const aiRes = await runGrowthAiAudit({
       accountHandle: cleanHandle,
@@ -479,6 +615,7 @@ export async function runAccountGrowthCycle(params: {
     updatedPublications,
     quota,
     fromDryRun: effectiveDryRun,
+    rateLimitNotice,
   };
 }
 

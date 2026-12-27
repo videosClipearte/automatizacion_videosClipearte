@@ -55,6 +55,11 @@ function parseRetryAfterSeconds(res: Response, body: any): number {
   if (headerVal) {
     const num = Number(headerVal);
     if (!isNaN(num) && num > 0) return Math.ceil(num);
+    const asDate = Date.parse(headerVal);
+    if (!isNaN(asDate)) {
+      const diffSec = Math.ceil((asDate - Date.now()) / 1000);
+      if (diffSec > 0) return diffSec;
+    }
   }
   const bodyRetry =
     body?.retry_after ??
@@ -65,7 +70,7 @@ function parseRetryAfterSeconds(res: Response, body: any): number {
   if (typeof bodyRetry === 'number' && bodyRetry > 0) {
     return Math.ceil(bodyRetry);
   }
-  return 60;
+  return 20;
 }
 
 function isRateLimitedPayload(status: number, body: any): boolean {
@@ -171,6 +176,9 @@ export class MonidClient {
         if (waitMs > 0) {
           const waitSec = Math.ceil(waitMs / 1000);
           return this.handleRateLimitReaction<T>(opts, waitSec, utcDay, utcHour);
+        } else {
+          // Ya expiró el backoff: limpiar explícitamente en BD para que ningún otro worker lo siga viendo
+          await this.storage.setRateLimitedUntil(null);
         }
       }
 

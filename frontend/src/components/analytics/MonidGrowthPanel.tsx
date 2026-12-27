@@ -125,7 +125,9 @@ export function MonidGrowthPanel({
         setAudit(data.auditReport || null);
         setFeedback({
           ok: true,
-          msg: data.fromDryRun
+          msg: data.rateLimitNotice
+            ? `⚠️ ${data.rateLimitNotice} — Diagnóstico y pronóstico P25–P75 generados con los datos guardados en BD.`
+            : data.fromDryRun
             ? `Simulación Dry Run ($0.00): pronóstico P25–P75, señales de velocidad y plan de lote generados.`
             : `Pronóstico P25–P75 y plan de lote completados ($0.00 vía Monid Free Social API): ${
                 data.recent5Reels?.length || 0
