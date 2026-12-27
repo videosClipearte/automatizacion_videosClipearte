@@ -613,14 +613,54 @@ export function buildDeterministicFallbackAudit(
   const outlierCount = facts.velocitySignals.filter((s) => s.status === 'outlier_winner').length;
   const p = facts.percentiles;
 
-  const singleAxis = facts.hasPackagingFrictionInComments ? 'PACKAGING_SAFE_ZONE' : 'HOOK';
-  const singleChange = facts.hasPackagingFrictionInComments
-    ? 'Reubicar subtítulos y textos quemados al tercio central, respetando márgenes seguros (220px inferior y 90px derecho).'
-    : 'Abrir en 0.0s con promesa/conflicto verificable sin saludo introductorio (estructura del outlier_winner).';
+  // Selección dinámica de la ÚNICA variable experimental con mayor respaldo real en la cohorte
+  let singleAxis: 'HOOK' | 'PACKAGING_SAFE_ZONE' | 'DURATION' | 'CTA' | 'TOPIC_ANGLE' = 'HOOK';
+  let singleChange =
+    `Abrir en 0.0s replicando la estructura directa de "${bestCaptionOpening.slice(0, 65)}" (${topVel} vistas/h vs ${lowVel} vistas/h en el extremo bajo), eliminando introducciones previas.`;
+  let recommendedHookModel =
+    bestHookRaw && bestHookRaw.length >= 12
+      ? bestHookRaw.slice(0, 95)
+      : bestCaptionOpening;
+
+  const hasClearDurationGap = Boolean(
+    best &&
+      worst &&
+      best.durationSec > 0 &&
+      worst.durationSec > 0 &&
+      Math.abs(best.durationSec - worst.durationSec) >= 12 &&
+      Math.max(best.durationSec, worst.durationSec) /
+        Math.max(1, Math.min(best.durationSec, worst.durationSec)) >=
+        1.4
+  );
+
+  if (facts.hasPackagingFrictionInComments) {
+    singleAxis = 'PACKAGING_SAFE_ZONE';
+    singleChange =
+      'Reubicar subtítulos y textos quemados al tercio central, respetando márgenes seguros (220px inferior y 90px derecho) para resolver la fricción reportada en comentarios.';
+  } else if (hasClearDurationGap && best && worst) {
+    singleAxis = 'DURATION';
+    singleChange = `Ajustar la duración del lote hacia el rango del outlier ganador (~${best.durationSec}s, ${topVel} v/h) frente al extremo bajo (~${worst.durationSec}s, ${lowVel} v/h), manteniendo el mismo estilo de hook y edición.`;
+  } else if (facts.cadenceAudit.repeated_caption_ratio_pct >= 30) {
+    singleAxis = 'TOPIC_ANGLE';
+    singleChange = `Romper la repetición de copy (${facts.cadenceAudit.repeated_caption_ratio_pct}% captions similares): variar la primera línea y el ángulo temático en cada pieza del lote, dejando los hashtags obligatorios de campaña fijos al final.`;
+  } else if (
+    facts.medianEngagementPct < 3.5 &&
+    facts.medianCommentPerViewPct < 0.25 &&
+    facts.medianViews > 0
+  ) {
+    singleAxis = 'CTA';
+    singleChange = `Mantener duración y apertura actual pero añadir 1 pregunta cerrada A/B en los últimos 3s y en la primera línea del copy para subir el engagement mediano actual (${facts.medianEngagementPct}%) y Comment/View (${facts.medianCommentPerViewPct}%).`;
+    recommendedHookModel = `¿Tú qué harías en este caso: A o B? ${bestCaptionOpening.slice(0, 60)}`;
+  }
 
   const keepConstant = [
-    `Duración fija en bucket dominante (${facts.cohortsCompared[0] || 'mid_16_35s'}) durante las próximas 6–8 piezas.`,
-    'Frecuencia horaria actual y hashtags obligatorios de campaña sin mezclar cambios de tema.',
+    singleAxis === 'DURATION'
+      ? `Mantener el mismo estilo de apertura y tema durante las próximas 6 piezas (solo varía la duración hacia ~${best?.durationSec || 24}s).`
+      : `Duración fija en bucket dominante (${facts.cohortsCompared[0] || 'mid_16_35s'}) durante las próximas 6 piezas.`,
+    facts.cadenceAudit.robot_like_risk_level === 'low'
+      ? `Mantener cadencia saludable (~cada ${facts.cadenceAudit.median_gap_hours}h) priorizando ${facts.cadenceAudit.best_performing_hour_utc4} UTC-4 con jitter de ±15–30 min.`
+      : `Aplicar jitter humano (±15–45 min) y espaciar >= 3–4h para reducir riesgo anti-bot (${facts.cadenceAudit.robot_like_risk_level.toUpperCase()}).`,
+    'Conservar los hashtags obligatorios de campaña fijos para aislar el resultado experimental.',
   ];
 
   return enforceEpistemicGuardrails(
@@ -727,41 +767,56 @@ export function buildDeterministicFallbackAudit(
           variable_axis: singleAxis,
           hypothesis_ref: 'H1',
           exact_change: singleChange,
-          recommended_title_or_hook:
-            'Lo que está frenando tus clips en los primeros 3 segundos (y el ajuste exacto para destrabarlo)',
+          recommended_title_or_hook: recommendedHookModel,
         },
         packaging_checks: [
           {
             area: 'SAFE_ZONE',
-            check: 'Subtítulos y textos clave fuera de los 220px inferiores y 90px derechos.',
+            check: facts.hasPackagingFrictionInComments
+              ? 'ALERTA: Comentarios señalan texto cortado/tapado; despejar 220px inferiores y 90px derechos.'
+              : 'Revisión manual requerida previa al upload: confirmar textos fuera de los 220px inferiores y 90px derechos.',
             passed_or_required: !facts.hasPackagingFrictionInComments,
           },
           {
             area: 'CONTRAST',
-            check: 'Borde/sombra oscura de alto contraste legible sobre fondos claros.',
+            check: 'Sin inspección de frame en este ciclo: validar manualmente borde/sombra oscura legible sobre fondos claros.',
             passed_or_required: true,
           },
           {
             area: 'TYPOGRAPHY',
-            check: 'Máximo 5–7 palabras simultáneas en pantalla sin cortar líneas.',
-            passed_or_required: true,
+            check:
+              facts.cadenceAudit.robot_like_risk_level !== 'low'
+                ? `Riesgo anti-bot ${facts.cadenceAudit.robot_like_risk_level.toUpperCase()}: evitar plantilla rígida/copy repetido (${facts.cadenceAudit.repeated_caption_ratio_pct}% repetidos) y usar jitter horario.`
+                : 'Mantener 5–7 palabras por línea y variar visualmente el encuadre/primera línea entre piezas.',
+            passed_or_required: facts.cadenceAudit.robot_like_risk_level === 'low',
           },
           {
             area: 'DURATION',
-            check: `Duración homogénea dentro de ${facts.cohortsCompared[0] || 'mid_16_35s'}.`,
-            passed_or_required: facts.cohortsCompared.length <= 2,
+            check: hasClearDurationGap && best && worst
+              ? `Brecha detectada: outlier ~${best.durationSec}s vs extremo bajo ~${worst.durationSec}s. Homogeneizar el lote hacia ~${best.durationSec}s.`
+              : `Duración homogénea dentro de ${facts.cohortsCompared[0] || 'mid_16_35s'}.`,
+            passed_or_required: !hasClearDurationGap && facts.cohortsCompared.length <= 2,
           },
         ],
         publish_gate: 'needs_review',
-        gate_reason: 'Modo determinista preventivo: requiere confirmación humana del lote.',
+        gate_reason:
+          facts.cadenceAudit.robot_like_risk_level === 'high'
+            ? 'Riesgo anti-bot ALTO en cadencia/copy: requiere revisión humana antes de aplicar.'
+            : 'Modo estadístico preventivo: confirma revisión humana de safe-zone antes de aplicar.',
       },
       do_not_change: keepConstant,
       next_batch_adjustments: [
         {
-          area: singleAxis === 'PACKAGING_SAFE_ZONE' ? 'PACKAGING' : 'HOOK',
+          area:
+            singleAxis === 'PACKAGING_SAFE_ZONE'
+              ? 'PACKAGING'
+              : singleAxis === 'DURATION'
+              ? 'FORMAT'
+              : singleAxis === 'TOPIC_ANGLE'
+              ? 'TOPIC'
+              : singleAxis,
           change: singleChange,
-          recommended_title_or_hook:
-            'Lo que está frenando tus clips en los primeros 3 segundos (y el ajuste exacto para destrabarlo)',
+          recommended_title_or_hook: recommendedHookModel,
         },
       ],
       missing_private_telemetry: [
