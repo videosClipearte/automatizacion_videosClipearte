@@ -6,6 +6,7 @@ import {
   buildVelocityAndTractionSignals,
   computeCohortPercentiles,
   computeMedian,
+  computePostingCadenceAndRobotRisk,
   evaluateAccountAnomalies,
 } from '../anomalyEngine';
 import {
@@ -208,5 +209,32 @@ describe('Estimación en Percentiles (P25–P90), Velocidad y Optimización de L
     assert.equal(guarded.publish_gate, 'auto_ok');
     assert.equal(guarded.batch_plan.publish_gate, 'auto_ok');
     assert.equal(guarded.batch_plan.batch_size_pieces, 7);
+  });
+
+  it('5. Detecta frecuencia exacta, ráfagas (<2h), minutos rígidos (:00) y captions repetidos como riesgo tipo robot', () => {
+    const baseTime = Date.UTC(2026, 11, 20, 14, 0, 0); // 10:00 UTC-4 exacto
+    const roboticVideos: VideoSnapshotRecord[] = [0, 1, 2, 3, 4].map((i) => ({
+      ...makeSnap(`bot_${i}`, 8000, 24),
+      publishedAt: new Date(baseTime + i * 5 * 3_600_000).toISOString(), // Exactamente cada 5.0h en punto
+      caption: 'Mira este clip increible de hoy antes de que lo borren #clips',
+    }));
+
+    const audit = computePostingCadenceAndRobotRisk(roboticVideos, -4);
+    assert.equal(audit.median_gap_hours, 5);
+    assert.equal(audit.regularity_cv, 0);
+    assert.equal(audit.exact_minute_cluster_count, 5);
+    assert.ok(audit.repeated_caption_ratio_pct >= 60);
+    assert.equal(audit.robot_like_risk_level, 'high');
+
+    // Con ráfaga (<2h) entre dos publicaciones también debe subir el riesgo
+    const burstVideos: VideoSnapshotRecord[] = [
+      makeSnap('b1', 9000, 1),
+      makeSnap('b2', 7000, 2),
+      makeSnap('b3', 8500, 19),
+      makeSnap('b4', 11000, 46),
+    ];
+    const burstAudit = computePostingCadenceAndRobotRisk(burstVideos, -4);
+    assert.equal(burstAudit.burst_count_under_2h, 1);
+    assert.notEqual(burstAudit.robot_like_risk_level, 'low');
   });
 });

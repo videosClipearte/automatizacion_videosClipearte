@@ -2,6 +2,7 @@
 import {
   ANALYSIS_COHORT_SIZE,
   type AgeWindow,
+  type CadenceAudit,
   type VelocitySignalItem,
   type VideoAnomalyRecord,
   type VideoSignalStatus,
@@ -198,8 +199,187 @@ export interface AnomalyEvaluationSummary {
 }
 
 /**
- * Etapa 2: Filtro de anomalías, percentiles y velocidad sin IA ni llamadas API adicionales.
+ * Analiza la frecuencia exacta de publicación entre videos consecutivos y detecta señales
+ * de riesgo de penalización por actividad similar a un robot (100% local, 0 llamadas a Monid).
  */
+export function computePostingCadenceAndRobotRisk(
+  videos: VideoSnapshotRecord[],
+  tzOffsetHours = -4
+): CadenceAudit {
+  const dated = videos
+    .filter((v) => v.publishedAt && !isNaN(new Date(v.publishedAt).getTime()))
+    .map((v) => ({
+      video: v,
+      ts: new Date(v.publishedAt!).getTime(),
+    }))
+    .sort((a, b) => b.ts - a.ts);
+
+  // Detectar captions casi idénticos (plantilla rígida tipo bot)
+  const normalizedCaptions = videos
+    .map((v) =>
+      v.caption
+        .toLowerCase()
+        .replace(/#[\p{L}\p{N}_]+/gu, '')
+        .replace(/[^\p{L}\p{N}\s]/gu, '')
+        .trim()
+        .slice(0, 60)
+    )
+    .filter((c) => c.length >= 12);
+  const uniqueCaptions = new Set(normalizedCaptions);
+  const repeatedCaptionRatioPct =
+    normalizedCaptions.length >= 3
+      ? Number(
+          (((normalizedCaptions.length - uniqueCaptions.size) / normalizedCaptions.length) * 100).toFixed(1)
+        )
+      : 0;
+
+  if (dated.length < 2) {
+    return {
+      analyzed_posts: dated.length,
+      posts_per_week: dated.length,
+      median_gap_hours: 0,
+      min_gap_hours: 0,
+      max_gap_hours: 0,
+      gap_std_dev_hours: 0,
+      regularity_cv: 0,
+      burst_count_under_2h: 0,
+      exact_minute_cluster_count: 0,
+      repeated_caption_ratio_pct: repeatedCaptionRatioPct,
+      dominant_local_hour_utc4: 'N/A',
+      best_performing_hour_utc4: 'N/A',
+      robot_like_risk_level: 'low',
+      robot_risk_signals: ['Se necesitan al menos 2 publicaciones con fecha exacta para medir cadencia.'],
+      anti_bot_recommendations: ['Mantener variación natural de ±15–40 min al programar cada video.'],
+    };
+  }
+
+  // Calcular intervalos exactos (en horas) entre publicaciones consecutivas
+  const gapsHours: number[] = [];
+  let burstCountUnder2h = 0;
+  for (let i = 0; i < dated.length - 1; i++) {
+    const gapH = Math.max(0.05, (dated[i].ts - dated[i + 1].ts) / 3_600_000);
+    gapsHours.push(Number(gapH.toFixed(2)));
+    if (gapH < 2) burstCountUnder2h++;
+  }
+
+  const medianGapHours = Number(computeMedian(gapsHours).toFixed(1));
+  const minGapHours = Number(Math.min(...gapsHours).toFixed(1));
+  const maxGapHours = Number(Math.max(...gapsHours).toFixed(1));
+  const meanGap = computeMean(gapsHours);
+  const variance =
+    gapsHours.reduce((sum, g) => sum + Math.pow(g - meanGap, 2), 0) / gapsHours.length;
+  const gapStdDevHours = Number(Math.sqrt(variance).toFixed(2));
+  const regularityCv = meanGap > 0 ? Number((gapStdDevHours / meanGap).toFixed(2)) : 0;
+
+  const totalSpanDays = Math.max(
+    1,
+    (dated[0].ts - dated[dated.length - 1].ts) / 86_400_000
+  );
+  const postsPerWeek = Number(((dated.length / totalSpanDays) * 7).toFixed(1));
+
+  // Analizar hora local (UTC-4) y si los posts caen exactamente en :00 / :30 (patrón de scheduler rígido)
+  const hourCounts = new Map<number, number>();
+  const viewsByHour = new Map<number, number[]>();
+  let exactMinuteClusterCount = 0;
+
+  for (const item of dated) {
+    const shifted = new Date(item.ts + tzOffsetHours * 3_600_000);
+    const localHour = shifted.getUTCHours();
+    const localMin = shifted.getUTCMinutes();
+    if (localMin <= 2 || localMin >= 58 || (localMin >= 28 && localMin <= 32)) {
+      exactMinuteClusterCount++;
+    }
+    hourCounts.set(localHour, (hourCounts.get(localHour) || 0) + 1);
+    const arr = viewsByHour.get(localHour) || [];
+    arr.push(item.video.views);
+    viewsByHour.set(localHour, arr);
+  }
+
+  const dominantHourEntry = Array.from(hourCounts.entries()).sort((a, b) => b[1] - a[1])[0];
+  const dominantLocalHour = dominantHourEntry
+    ? `${String(dominantHourEntry[0]).padStart(2, '0')}:00`
+    : 'N/A';
+
+  const bestHourEntry = Array.from(viewsByHour.entries())
+    .map(([h, vs]) => ({ hour: h, medianViews: computeMedian(vs) }))
+    .sort((a, b) => b.medianViews - a.medianViews)[0];
+  const bestPerformingHour = bestHourEntry
+    ? `${String(bestHourEntry.hour).padStart(2, '0')}:00 (${Math.round(bestHourEntry.medianViews).toLocaleString()} mediana)`
+    : 'N/A';
+
+  // Evaluar señales concretas de riesgo de penalización por comportamiento tipo robot
+  const signals: string[] = [];
+  const recommendations: string[] = [];
+  let riskScore = 0;
+
+  if (burstCountUnder2h > 0) {
+    riskScore += burstCountUnder2h >= 2 ? 2 : 1;
+    signals.push(
+      `Ráfaga detectada: ${burstCountUnder2h} par(es) de publicaciones con menos de 2h de diferencia (mín: ${minGapHours}h).`
+    );
+    recommendations.push('Espaciar al menos 3–4 horas entre publicaciones consecutivas en la misma cuenta.');
+  }
+
+  if (gapsHours.length >= 4 && regularityCv < 0.15) {
+    riskScore += 2;
+    signals.push(
+      `Intervalo demasiado exacto/metronómico (CV ${regularityCv}): todas las publicaciones salen casi cada ${medianGapHours}h fijas.`
+    );
+    recommendations.push('Aplicar jitter humano aleatorio de ±15 a ±45 min en cada hora programada.');
+  }
+
+  if (dated.length >= 4 && exactMinuteClusterCount / dated.length >= 0.6) {
+    riskScore += 1;
+    signals.push(
+      `${exactMinuteClusterCount}/${dated.length} publicaciones caen en minuto exacto (:00 o :30), típico de auto-publicadores rígidos.`
+    );
+    recommendations.push('Evitar minutos redondos exactos (:00/:30); usar minutos orgánicos (ej. 10:17, 15:43, 20:09).');
+  }
+
+  if (repeatedCaptionRatioPct >= 30) {
+    riskScore += 2;
+    signals.push(
+      `${repeatedCaptionRatioPct}% de captions/copys muy repetitivos en la muestra (riesgo de filtro spam/contenido duplicado).`
+    );
+    recommendations.push('Variar la primera línea del copy y rotar los hashtags secundarios (dejando solo los obligatorios de campaña).');
+  }
+
+  if (postsPerWeek > 28) {
+    riskScore += 1;
+    signals.push(
+      `Cadencia muy alta (${postsPerWeek} posts/semana): más de 4 videos diarios puede reducir distribución por saturación.`
+    );
+    recommendations.push('Priorizar 1–3 publicaciones/día de mayor retención y agrupar pruebas en lotes.');
+  }
+
+  const riskLevel: CadenceAudit['robot_like_risk_level'] =
+    riskScore >= 3 ? 'high' : riskScore >= 1 ? 'medium' : 'low';
+
+  if (signals.length === 0) {
+    signals.push('Cadencia saludable y orgánica: sin ráfagas (<2h), intervalos naturales y baja repetición de texto.');
+  }
+  if (recommendations.length === 0) {
+    recommendations.push('Mantener variación natural de minutos y espaciado >= 4h entre videos.');
+  }
+
+  return {
+    analyzed_posts: dated.length,
+    posts_per_week: postsPerWeek,
+    median_gap_hours: medianGapHours,
+    min_gap_hours: minGapHours,
+    max_gap_hours: maxGapHours,
+    gap_std_dev_hours: gapStdDevHours,
+    regularity_cv: regularityCv,
+    burst_count_under_2h: burstCountUnder2h,
+    exact_minute_cluster_count: exactMinuteClusterCount,
+    repeated_caption_ratio_pct: repeatedCaptionRatioPct,
+    dominant_local_hour_utc4: dominantLocalHour,
+    best_performing_hour_utc4: bestPerformingHour,
+    robot_like_risk_level: riskLevel,
+    robot_risk_signals: signals,
+    anti_bot_recommendations: recommendations,
+  };
+}
 export function evaluateAccountAnomalies(params: {
   cuentaId: string;
   recentVideos: VideoSnapshotRecord[];

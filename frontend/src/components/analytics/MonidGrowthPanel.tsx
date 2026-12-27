@@ -293,6 +293,7 @@ export function MonidGrowthPanel({
   const forecast = audit?.cohort_stats?.forecast_next_post_range;
   const percentiles = audit?.cohort_stats?.percentiles;
   const nicheSig = audit?.cohort_stats?.niche_search_signal;
+  const cadence = audit?.cohort_stats?.posting_cadence_audit;
 
   return (
     <div className="pt-4 border-t border-white/10 space-y-4">
@@ -638,6 +639,73 @@ export function MonidGrowthPanel({
                 </div>
               )}
             </div>
+
+            {/* Cadencia exacta de publicación y Riesgo de penalización tipo robot (0 llamadas extra) */}
+            {cadence && (
+              <div
+                className={`p-3 rounded-xl border space-y-2 ${
+                  cadence.robot_like_risk_level === 'high'
+                    ? 'bg-rose-500/10 border-rose-500/30'
+                    : cadence.robot_like_risk_level === 'medium'
+                    ? 'bg-amber-500/10 border-amber-500/30'
+                    : 'bg-emerald-500/[0.06] border-emerald-500/20'
+                }`}
+              >
+                <div className="flex items-center justify-between flex-wrap gap-2">
+                  <span className="text-[11px] font-bold text-white flex items-center gap-1.5">
+                    <ShieldCheck size={13} className="text-orange-300" />
+                    Frecuencia Exacta y Riesgo Anti-Bot ({cadence.analyzed_posts} posts analizados)
+                  </span>
+                  <span
+                    className={`px-2 py-0.5 rounded-md text-[10px] font-bold border ${
+                      cadence.robot_like_risk_level === 'high'
+                        ? 'bg-rose-500/20 border-rose-500/40 text-rose-200'
+                        : cadence.robot_like_risk_level === 'medium'
+                        ? 'bg-amber-500/20 border-amber-500/40 text-amber-200'
+                        : 'bg-emerald-500/20 border-emerald-500/40 text-emerald-200'
+                    }`}
+                  >
+                    RIESGO ROBOT: {cadence.robot_like_risk_level.toUpperCase()}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
+                  <div className="px-2.5 py-1.5 rounded-lg bg-black/35 border border-white/5">
+                    <span className="text-[9px] text-zinc-400 uppercase block">Intervalo mediano</span>
+                    <span className="font-mono font-bold text-white">cada {cadence.median_gap_hours}h</span>
+                  </div>
+                  <div className="px-2.5 py-1.5 rounded-lg bg-black/35 border border-white/5">
+                    <span className="text-[9px] text-zinc-400 uppercase block">Mín – Máx</span>
+                    <span className="font-mono font-bold text-white">
+                      {cadence.min_gap_hours}h – {cadence.max_gap_hours}h
+                    </span>
+                  </div>
+                  <div className="px-2.5 py-1.5 rounded-lg bg-black/35 border border-white/5">
+                    <span className="text-[9px] text-zinc-400 uppercase block">Cadencia</span>
+                    <span className="font-mono font-bold text-white">{cadence.posts_per_week}/semana</span>
+                  </div>
+                  <div className="px-2.5 py-1.5 rounded-lg bg-black/35 border border-white/5">
+                    <span className="text-[9px] text-zinc-400 uppercase block">Mejor hora (UTC-4)</span>
+                    <span className="font-mono font-bold text-orange-300 truncate block">
+                      {cadence.best_performing_hour_utc4}
+                    </span>
+                  </div>
+                </div>
+
+                <ul className="list-disc list-inside text-[11px] text-zinc-200 space-y-0.5">
+                  {cadence.robot_risk_signals.map((sig, i) => (
+                    <li key={i}>{sig}</li>
+                  ))}
+                </ul>
+
+                {cadence.anti_bot_recommendations.length > 0 && (
+                  <p className="text-[10px] text-zinc-300 pt-1 border-t border-white/10">
+                    <b className="text-orange-300">Mitigación sugerida:</b>{' '}
+                    {cadence.anti_bot_recommendations.join(' · ')}
+                  </p>
+                )}
+              </div>
+            )}
           </div>
 
           {/* 2. SEÑALES CRUZADAS (Tabla corta: Video/Tema, Ventana, Vistas/Velocidad, Ratios, Estado) */}

@@ -150,6 +150,25 @@ export const VideoSignalStatusSchema = z.enum([
 ]);
 export type VideoSignalStatus = z.infer<typeof VideoSignalStatusSchema>;
 
+export const CadenceAuditSchema = z.object({
+  analyzed_posts: z.number().int().nonnegative(),
+  posts_per_week: z.number().nonnegative(),
+  median_gap_hours: z.number().nonnegative(),
+  min_gap_hours: z.number().nonnegative(),
+  max_gap_hours: z.number().nonnegative(),
+  gap_std_dev_hours: z.number().nonnegative(),
+  regularity_cv: z.number().nonnegative(), // < 0.15 = cadencia muy rígida/metronómica
+  burst_count_under_2h: z.number().int().nonnegative(),
+  exact_minute_cluster_count: z.number().int().nonnegative(),
+  repeated_caption_ratio_pct: z.number().nonnegative(),
+  dominant_local_hour_utc4: z.string(),
+  best_performing_hour_utc4: z.string(),
+  robot_like_risk_level: z.enum(['low', 'medium', 'high']),
+  robot_risk_signals: z.array(z.string()).default([]),
+  anti_bot_recommendations: z.array(z.string()).default([]),
+});
+export type CadenceAudit = z.infer<typeof CadenceAuditSchema>;
+
 export const CohortStatsSchema = z.object({
   sample_size: z.number().int().nonnegative(),
   is_truncated: z.boolean(),
@@ -177,6 +196,7 @@ export const CohortStatsSchema = z.object({
     reference_median_views: z.number().nonnegative(),
     diagnosis: z.string(),
   }),
+  posting_cadence_audit: CadenceAuditSchema.optional(),
 });
 export type CohortStats = z.infer<typeof CohortStatsSchema>;
 

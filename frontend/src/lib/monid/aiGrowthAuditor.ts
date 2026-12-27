@@ -5,10 +5,12 @@ import {
   classifyDurationBucket,
   computeCohortPercentiles,
   computeMedian,
+  computePostingCadenceAndRobotRisk,
 } from './anomalyEngine';
 import {
   GrowthAuditOutputSchema,
   type AgeWindow,
+  type CadenceAudit,
   type CohortStats,
   type ConfidenceLevel,
   type GrowthAuditOutput,
@@ -58,6 +60,7 @@ export interface PrecomputedSampleFacts {
   maxViews: number;
   percentiles: { p25: number; p50: number; p75: number; p90: number };
   velocitySignals: VelocitySignalItem[];
+  cadenceAudit: CadenceAudit;
   nicheDemandSignal: CohortStats['niche_search_signal'];
   hasSevereDropVsP25: boolean;
   hasPackagingFrictionInComments: boolean;
@@ -134,6 +137,11 @@ export function precomputeSampleFacts(
     cohortSnapshots: cohort,
     now,
   });
+
+  const cadenceAudit = computePostingCadenceAndRobotRisk(
+    cohort.length >= active.length ? cohort : active,
+    -4
+  );
 
   // Ventana de edad dominante en los reels recientes
   const ageCounts: Record<AgeWindow, number> = { '6h': 0, '24h': 0, '72h': 0, '7d': 0 };
@@ -257,6 +265,7 @@ export function precomputeSampleFacts(
     maxViews,
     percentiles,
     velocitySignals,
+    cadenceAudit,
     nicheDemandSignal,
     hasSevereDropVsP25,
     hasPackagingFrictionInComments,
@@ -450,6 +459,7 @@ export function enforceEpistemicGuardrails(
         facts.nicheDemandSignal.demand_verdict !== 'unverified'
           ? facts.nicheDemandSignal
           : parsed.cohort_stats.niche_search_signal,
+      posting_cadence_audit: facts.cadenceAudit,
     },
     velocity_signals:
       facts.velocitySignals.length > 0 ? facts.velocitySignals : parsed.velocity_signals,
@@ -572,6 +582,7 @@ export function buildDeterministicFallbackAudit(
           velocity_note: `Velocidad evaluada sobre ventana dominante ${facts.dominantAgeWindow}; ${repackageCount} clip(s) muestran tracción relativa alta con bajo alcance (candidatos a re-empaque).`,
         },
         niche_search_signal: facts.nicheDemandSignal,
+        posting_cadence_audit: facts.cadenceAudit,
       },
       velocity_signals: facts.velocitySignals,
       sample_audit: {
@@ -750,6 +761,7 @@ export async function runGrowthAiAudit(
       certainty_cap: facts.certaintyCap,
     },
     crossed_velocity_signals: facts.velocitySignals,
+    posting_cadence_and_robot_risk: facts.cadenceAudit,
     detected_anomalies: input.anomalies,
     best_video_deep_evidence: compactEvidenceForPrompt(input.bestEvidence),
     worst_video_deep_evidence: compactEvidenceForPrompt(input.worstEvidence),
