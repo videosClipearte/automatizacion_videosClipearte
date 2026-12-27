@@ -1296,16 +1296,37 @@ export async function syncPublishedVideosViews(options?: {
       }
     }
 
-    // 4. Procesar candidatos de redes sociales (TikTok / Instagram / Facebook)
-    // Priorizar los que tienen 0 vistas primero, luego los que llevan más tiempo sin actualizarse
-    if (socialCandidates.length > 0) {
-      socialCandidates.sort((a, b) => {
+    // 4. Procesar candidatos de redes sociales:
+    // - TikTok: sincronización por cuenta vía Monid Free Social API (máx. 5 reels/cuenta, enfriamiento 4h)
+    // - Instagram / Facebook: lote limitado con jitter anti-penalización
+    const tiktokCandidates = socialCandidates.filter(
+      (c) => c.platform === 'tiktok' || c.url.includes('tiktok.com')
+    );
+    const otherSocialCandidates = socialCandidates.filter(
+      (c) => c.platform !== 'tiktok' && !c.url.includes('tiktok.com')
+    );
+
+    if (tiktokCandidates.length > 0) {
+      try {
+        const { syncTikTokAccountsViewsViaMonid } = await import('@/lib/monid/monidOrchestrator');
+        const monidSync = await syncTikTokAccountsViewsViaMonid({
+          cuentaId: filterCuentaId,
+          forceAll,
+        });
+        socialScrapedCount += monidSync.publicationsUpdated;
+      } catch (monidErr) {
+        console.warn('[syncPublishedVideosViews] Aviso en sync Monid TikTok:', monidErr);
+      }
+    }
+
+    if (otherSocialCandidates.length > 0) {
+      otherSocialCandidates.sort((a, b) => {
         if (a.currentViews === 0 && b.currentViews > 0) return -1;
         if (b.currentViews === 0 && a.currentViews > 0) return 1;
         return a.lastCheckedMs - b.lastCheckedMs;
       });
 
-      const batch = socialCandidates.slice(0, maxSocialBatch);
+      const batch = otherSocialCandidates.slice(0, maxSocialBatch);
       for (let i = 0; i < batch.length; i++) {
         const cand = batch[i];
         const scrapeRes = await scrapePostUrl(cand.url, { bypassCache: forceAll });

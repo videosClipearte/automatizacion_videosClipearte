@@ -5,7 +5,6 @@ import { AccountMetrics } from '@/components/analytics/AccountMetrics';
 import { ChartsSection } from '@/components/analytics/ChartsSection';
 import { ScraperMonitor } from '@/components/analytics/ScraperMonitor';
 import { TitleDuplicateChecker } from '@/components/analytics/TitleDuplicateChecker';
-import { RecentCarousel } from '@/components/analytics/RecentCarousel';
 import { DataGrid } from '@/components/analytics/DataGrid';
 
 export default function AnalyticsPage() {
@@ -39,9 +38,6 @@ export default function AnalyticsPage() {
 
       {/* Verificador de títulos duplicados por cuenta */}
       <TitleDuplicateChecker />
-
-      {/* Recent carousel */}
-      <RecentCarousel />
 
       {/* Full data grid */}
       <DataGrid />

@@ -94,6 +94,17 @@ export default function IntegrationsPage() {
   const [testingClipearte, setTestingClipearte] = useState(false);
   const [clipearteFeedback, setClipearteFeedback] = useState<{ success: boolean; msg: string } | null>(null);
 
+  // Monid Free Social API & Growth Guardrails state
+  const [monidApiKey, setMonidApiKey] = useState('');
+  const [showMonidKey, setShowMonidKey] = useState(false);
+  const [monidDryRun, setMonidDryRun] = useState(false);
+  const [monidMaxPaidSpendUsd, setMonidMaxPaidSpendUsd] = useState(0.15);
+  const [monidPaidFallback, setMonidPaidFallback] = useState(false);
+  const [monidAnomalyWindow, setMonidAnomalyWindow] = useState(10);
+  const [monidAnomalyThreshold, setMonidAnomalyThreshold] = useState(40);
+  const [savingMonid, setSavingMonid] = useState(false);
+  const [monidFeedback, setMonidFeedback] = useState<{ success: boolean; msg: string } | null>(null);
+
   // Supabase state
   const [supabaseUrl, setSupabaseUrl] = useState('');
   const [supabaseKey, setSupabaseKey] = useState('');
@@ -160,6 +171,12 @@ export default function IntegrationsPage() {
       setClipearteVistasOtras(Number(cfg.clipearte_vistas_min_otras_redes || 700));
       setClipearteHorasLimite(Number(cfg.clipearte_horas_limite_auto || 48));
       setClipearteExcludedIds(Array.isArray(cfg.clipearte_excluded_video_ids) ? cfg.clipearte_excluded_video_ids : []);
+      setMonidApiKey(cfg.monid_api_key || '');
+      setMonidDryRun(Boolean(cfg.monid_dry_run));
+      setMonidMaxPaidSpendUsd(Number(cfg.monid_max_paid_spend_usd ?? 0.15));
+      setMonidPaidFallback(Boolean(cfg.monid_paid_fallback_on_rate_limit));
+      setMonidAnomalyWindow(Number(cfg.monid_anomaly_window_n ?? 10));
+      setMonidAnomalyThreshold(Number(cfg.monid_anomaly_threshold_pct ?? 40));
       setCurrentOrigin(typeof window !== 'undefined' ? window.location.origin : '');
     });
   }, []);
@@ -1920,6 +1937,176 @@ END $$;`;
               }`}
             >
               {clipearteFeedback.msg}
+            </div>
+          )}
+        </div>
+      </GlassCard>
+
+      {/* ── Monid Free Social API & Growth Guardrails ($0.00 prioridad 1, $1.00 protegido) ── */}
+      <GlassCard className="p-5">
+        <div className="flex items-center justify-between flex-wrap gap-3 mb-4">
+          <div className="flex items-center gap-3">
+            <div className="w-9 h-9 rounded-xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400">
+              <Sparkles size={17} />
+            </div>
+            <div>
+              <div className="flex items-center gap-2">
+                <h3 className="text-sm font-bold text-white">
+                  Monid Social API · Analítica TikTok & Protección de Saldo ($1.00)
+                </h3>
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-500/15 border border-emerald-500/30 text-emerald-300">
+                  Prioridad 1: /free/tiktok/* ($0.00)
+                </span>
+              </div>
+              <p className="text-[11px] text-[var(--text-muted)]">
+                Lee hasta 5 reels por cuenta, transcripciones y comentarios respetando 50/hora y 200/día UTC. Bloquea endpoints caros ($1.05).
+              </p>
+            </div>
+          </div>
+
+          <label className="flex items-center gap-2 cursor-pointer select-none bg-white/[0.03] border border-white/10 px-3 py-2 rounded-xl">
+            <input
+              type="checkbox"
+              checked={monidDryRun}
+              onChange={(e) => setMonidDryRun(e.target.checked)}
+              className="rounded border-[var(--border)] accent-emerald-500 w-4 h-4 cursor-pointer"
+            />
+            <span className="text-xs font-bold text-white">Modo Dry Run ($0.00)</span>
+          </label>
+        </div>
+
+        <div className="space-y-4">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div>
+              <label className="text-xs font-semibold text-[var(--text-secondary)] block mb-1.5">
+                Monid API Key (`Authorization: Bearer monid_live_...`)
+              </label>
+              <div className="relative">
+                <input
+                  type={showMonidKey ? 'text' : 'password'}
+                  value={monidApiKey}
+                  onChange={(e) => setMonidApiKey(e.target.value)}
+                  placeholder="monid_live_..."
+                  className="w-full px-3 py-2 pr-9 rounded-xl text-xs glass border border-[var(--border)] focus:border-emerald-500/60 focus:outline-none font-mono text-white placeholder:text-slate-600"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowMonidKey((v) => !v)}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)] hover:text-white"
+                >
+                  {showMonidKey ? <EyeOff size={14} /> : <Eye size={14} />}
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <label className="text-xs font-semibold text-[var(--text-secondary)] block mb-1.5">
+                Presupuesto Máx. por Corrida de Pago (`MAX_PAID_SPEND_USD`)
+              </label>
+              <input
+                type="number"
+                step="0.01"
+                min="0"
+                max="0.85"
+                value={monidMaxPaidSpendUsd}
+                onChange={(e) =>
+                  setMonidMaxPaidSpendUsd(Math.max(0, Math.min(0.85, Number(e.target.value) || 0)))
+                }
+                className="w-full px-3 py-2 rounded-xl text-xs glass border border-[var(--border)] focus:border-emerald-500/60 focus:outline-none font-mono text-white"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div className="p-3 rounded-xl bg-white/[0.02] border border-white/10">
+              <label className="text-xs font-bold text-emerald-300 block mb-1">
+                Ventana Cohorte BD (`N`)
+              </label>
+              <input
+                type="number"
+                min="3"
+                max="30"
+                value={monidAnomalyWindow}
+                onChange={(e) => setMonidAnomalyWindow(Math.max(3, Number(e.target.value) || 10))}
+                className="w-full px-3 py-1.5 rounded-lg text-xs bg-[#121111] border border-white/15 font-mono text-white"
+              />
+              <p className="text-[10px] text-zinc-400 mt-1">
+                Snapshots históricos en BD para calcular la mediana (0 llamadas API extra).
+              </p>
+            </div>
+
+            <div className="p-3 rounded-xl bg-white/[0.02] border border-white/10">
+              <label className="text-xs font-bold text-orange-300 block mb-1">
+                Umbral Anomalías (±%)
+              </label>
+              <input
+                type="number"
+                min="15"
+                max="150"
+                value={monidAnomalyThreshold}
+                onChange={(e) => setMonidAnomalyThreshold(Math.max(15, Number(e.target.value) || 40))}
+                className="w-full px-3 py-1.5 rounded-lg text-xs bg-[#121111] border border-white/15 font-mono text-white"
+              />
+              <p className="text-[10px] text-zinc-400 mt-1">
+                Por defecto: ±40% sobre la mediana móvil de la cuenta.
+              </p>
+            </div>
+
+            <div className="p-3 rounded-xl bg-white/[0.02] border border-white/10 flex flex-col justify-between">
+              <label className="flex items-center gap-2 text-xs font-bold text-amber-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={monidPaidFallback}
+                  onChange={(e) => setMonidPaidFallback(e.target.checked)}
+                  className="accent-amber-500 rounded"
+                />
+                <span>Fallback catálogo en 429</span>
+              </label>
+              <p className="text-[10px] text-zinc-400 mt-1">
+                Apagado por defecto para proteger al 100% el crédito inicial de $1.00.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex justify-end">
+            <button
+              type="button"
+              disabled={savingMonid}
+              onClick={async () => {
+                setSavingMonid(true);
+                setMonidFeedback(null);
+                const res = await saveAppConfig({
+                  monid_api_key: monidApiKey.trim(),
+                  monid_dry_run: monidDryRun,
+                  monid_max_paid_spend_usd: monidMaxPaidSpendUsd,
+                  monid_paid_fallback_on_rate_limit: monidPaidFallback,
+                  monid_anomaly_window_n: monidAnomalyWindow,
+                  monid_anomaly_threshold_pct: monidAnomalyThreshold,
+                });
+                setSavingMonid(false);
+                setMonidFeedback({
+                  success: res.success,
+                  msg: res.success
+                    ? '✅ Configuración de Monid y guardrails de presupuesto guardados en Supabase.'
+                    : `Error al guardar: ${res.error}`,
+                });
+              }}
+              className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-500/20 border border-emerald-500/40 text-emerald-200 hover:bg-emerald-500/30 text-xs font-bold transition-all disabled:opacity-50"
+            >
+              {savingMonid ? <Loader2 size={12} className="animate-spin" /> : <Check size={12} />}
+              <span>Guardar Configuración Monid</span>
+            </button>
+          </div>
+
+          {monidFeedback && (
+            <div
+              className={`p-2.5 rounded-xl border text-xs ${
+                monidFeedback.success
+                  ? 'bg-emerald-500/10 border-emerald-500/20 text-emerald-200'
+                  : 'bg-red-500/10 border-red-500/20 text-red-300'
+              }`}
+            >
+              {monidFeedback.msg}
             </div>
           )}
         </div>

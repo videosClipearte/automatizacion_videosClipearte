@@ -6,7 +6,8 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "eslint"
+    "lint": "eslint",
+    "test:monid": "node --import ./src/lib/monid/__tests__/ts-loader.mjs --test src/lib/monid/__tests__/monidClient.test.ts src/lib/monid/__tests__/anomalyAndAudit.test.ts"
   },
   "dependencies": {
     "@dnd-kit/core": "^6.3.1",

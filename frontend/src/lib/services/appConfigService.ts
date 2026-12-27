@@ -51,6 +51,14 @@ export interface AppConfig {
   clipearte_vistas_min_otras_redes: number;
   clipearte_horas_limite_auto: number;
   clipearte_excluded_video_ids: string[];
+  // Monid Social API & Growth Guardrails
+  monid_api_key: string;
+  monid_dry_run: boolean;
+  monid_max_paid_spend_usd: number;
+  monid_max_wallet_cap_usd: number;
+  monid_paid_fallback_on_rate_limit: boolean;
+  monid_anomaly_window_n: number;
+  monid_anomaly_threshold_pct: number;
 }
 
 // Config por defecto (vacía - el usuario la llena desde la UI)
@@ -96,6 +104,14 @@ const DEFAULT_CONFIG: AppConfig = {
   clipearte_vistas_min_otras_redes: 700,
   clipearte_horas_limite_auto: 48,
   clipearte_excluded_video_ids: [],
+  // Monid Social API & Growth Guardrails ($0.00 prioridad 1, $1.00 protegido)
+  monid_api_key: '',
+  monid_dry_run: false,
+  monid_max_paid_spend_usd: 0.15,
+  monid_max_wallet_cap_usd: 0.85,
+  monid_paid_fallback_on_rate_limit: false,
+  monid_anomaly_window_n: 10,
+  monid_anomaly_threshold_pct: 40,
 };
 
 // Cache en memoria para evitar múltiples fetches
@@ -110,13 +126,15 @@ export async function loadAppConfig(): Promise<AppConfig> {
     let data: any = null;
     let clipearteDbData: any = {};
     let scheduleSlotsDbData: any = {};
+    let monidDbData: any = {};
     let dbError: any = null;
     try {
       const db = getSupabase();
-      const [res, clipRes, slotsRes] = await Promise.all([
+      const [res, clipRes, slotsRes, monidRes] = await Promise.all([
         db.from('configuracion_app').select('*').eq('id', 'singleton').maybeSingle(),
         db.from('configuracion_app').select('alerta_plantilla_mensaje').eq('id', 'clipearte_config').maybeSingle(),
         db.from('configuracion_app').select('alerta_plantilla_mensaje').eq('id', 'schedule_slots_config').maybeSingle(),
+        db.from('configuracion_app').select('alerta_plantilla_mensaje').eq('id', 'monid_config').maybeSingle(),
       ]);
       data = res.data;
       dbError = res.error;
@@ -131,9 +149,19 @@ export async function loadAppConfig(): Promise<AppConfig> {
           scheduleSlotsDbData = JSON.parse(slotsRes.data.alerta_plantilla_mensaje);
         } catch {}
       }
+      if (monidRes.data?.alerta_plantilla_mensaje) {
+        try {
+          monidDbData = JSON.parse(monidRes.data.alerta_plantilla_mensaje);
+        } catch {}
+      }
 
       if (!data) {
-        const fallback = await db.from('configuracion_app').select('*').neq('id', 'clipearte_config').limit(1).maybeSingle();
+        const fallback = await db
+          .from('configuracion_app')
+          .select('*')
+          .not('id', 'in', '("clipearte_config","schedule_slots_config","monid_config","monid_runtime_state")')
+          .limit(1)
+          .maybeSingle();
         if (fallback.data) {
           data = fallback.data;
           dbError = null;
@@ -298,6 +326,63 @@ export async function loadAppConfig(): Promise<AppConfig> {
         : Array.isArray(localBackup?.clipearte_excluded_video_ids)
           ? localBackup.clipearte_excluded_video_ids
           : [],
+      // Monid Social API & Growth Guardrails
+      monid_api_key: String(
+        monidDbData?.monid_api_key ??
+        localBackup?.monid_api_key ??
+        (typeof process !== 'undefined' ? process.env.MONID_API_KEY || '' : '')
+      ).trim(),
+      monid_dry_run: Boolean(
+        monidDbData?.monid_dry_run ??
+        localBackup?.monid_dry_run ??
+        false
+      ),
+      monid_max_paid_spend_usd: Math.max(
+        0,
+        Math.min(
+          0.95,
+          Number(
+            monidDbData?.monid_max_paid_spend_usd ??
+            localBackup?.monid_max_paid_spend_usd ??
+            0.15
+          )
+        )
+      ),
+      monid_max_wallet_cap_usd: Math.max(
+        0,
+        Math.min(
+          0.99,
+          Number(
+            monidDbData?.monid_max_wallet_cap_usd ??
+            localBackup?.monid_max_wallet_cap_usd ??
+            0.85
+          )
+        )
+      ),
+      monid_paid_fallback_on_rate_limit: Boolean(
+        monidDbData?.monid_paid_fallback_on_rate_limit ??
+        localBackup?.monid_paid_fallback_on_rate_limit ??
+        false
+      ),
+      monid_anomaly_window_n: Math.max(
+        3,
+        Number(
+          monidDbData?.monid_anomaly_window_n ??
+          localBackup?.monid_anomaly_window_n ??
+          10
+        )
+      ),
+      monid_anomaly_threshold_pct: Math.max(
+        10,
+        Math.min(
+          200,
+          Number(
+            monidDbData?.monid_anomaly_threshold_pct ??
+            localBackup?.monid_anomaly_threshold_pct ??
+            40
+          )
+        )
+      ),
     };
 
     cachedConfig = config;
@@ -401,11 +486,38 @@ export async function saveAppConfig(updates: Partial<AppConfig>): Promise<{ succ
       );
     }
 
+    const monidKeys: (keyof AppConfig)[] = [
+      'monid_api_key',
+      'monid_dry_run',
+      'monid_max_paid_spend_usd',
+      'monid_max_wallet_cap_usd',
+      'monid_paid_fallback_on_rate_limit',
+      'monid_anomaly_window_n',
+      'monid_anomaly_threshold_pct',
+    ];
+    const hasMonidUpdates = monidKeys.some((k) => k in updates);
+    if (hasMonidUpdates) {
+      const currentMonidObj: Record<string, any> = {};
+      for (const k of monidKeys) {
+        currentMonidObj[k] = (cachedConfig as any)?.[k] ?? (DEFAULT_CONFIG as any)[k];
+      }
+      await db.from('configuracion_app').upsert(
+        {
+          id: 'monid_config',
+          alerta_plantilla_mensaje: JSON.stringify(currentMonidObj),
+        },
+        { onConflict: 'id' }
+      );
+    }
+
     const dbPayload: Record<string, any> = { id: 'singleton', ...updates };
     for (const k of clipearteKeys) {
       delete dbPayload[k];
     }
     for (const k of scheduleSlotKeys) {
+      delete dbPayload[k];
+    }
+    for (const k of monidKeys) {
       delete dbPayload[k];
     }
 

@@ -9,6 +9,7 @@ import { StatusBadge } from '@/components/ui/StatusBadge';
 import { formatDate, formatViews, calcGanancias, getEffectiveRpm } from '@/lib/utils';
 
 const PAGE_SIZE = 6;
+const PAGE_WINDOW = 5; // Mostrar bloques de máximo 5 páginas a la vez (1-5, luego 6-10, etc.) — 100% local en memoria
 
 export function DataGrid() {
   const { videos, accounts, campaigns, setSelectedVideoId } = useAppStore();
@@ -29,6 +30,12 @@ export function DataGrid() {
 
   const paginated = filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
   const totalPages = Math.ceil(filtered.length / PAGE_SIZE);
+  const windowStart = Math.floor((page - 1) / PAGE_WINDOW) * PAGE_WINDOW + 1;
+  const windowEnd = Math.min(totalPages, windowStart + PAGE_WINDOW - 1);
+  const visiblePages = Array.from(
+    { length: Math.max(0, windowEnd - windowStart + 1) },
+    (_, i) => windowStart + i
+  );
 
   return (
     <GlassCard>
@@ -169,13 +176,22 @@ export function DataGrid() {
         </table>
       </div>
 
-      {/* Pagination */}
+      {/* Pagination (bloques de 5 páginas, 100% local sin consultas a APIs externas) */}
       {totalPages > 1 && (
-        <div className="flex items-center justify-between mt-3">
+        <div className="flex items-center justify-between mt-3 flex-wrap gap-2">
           <span className="text-[10px] text-zinc-400">
-            {filtered.length} videos · Página {page} de {totalPages}
+            {filtered.length} videos · Página {page} de {totalPages} (bloque {windowStart}–{windowEnd})
           </span>
-          <div className="flex gap-1">
+          <div className="flex gap-1 items-center">
+            {windowStart > 1 && (
+              <button
+                onClick={() => setPage(windowStart - 1)}
+                title={`Ir al bloque anterior (${Math.max(1, windowStart - PAGE_WINDOW)}–${windowStart - 1})`}
+                className="px-2 h-7 rounded-lg border border-white/10 flex items-center justify-center text-[10px] text-zinc-400 hover:text-white transition-colors"
+              >
+                «
+              </button>
+            )}
             <button
               onClick={() => setPage(p => Math.max(1, p - 1))}
               disabled={page === 1}
@@ -183,7 +199,7 @@ export function DataGrid() {
             >
               <ChevronLeft size={12} />
             </button>
-            {Array.from({ length: totalPages }, (_, i) => i + 1).map(p => (
+            {visiblePages.map(p => (
               <button
                 key={p}
                 onClick={() => setPage(p)}
@@ -203,6 +219,15 @@ export function DataGrid() {
             >
               <ChevronRight size={12} />
             </button>
+            {windowEnd < totalPages && (
+              <button
+                onClick={() => setPage(windowEnd + 1)}
+                title={`Ir al siguiente bloque de 5 páginas (${windowEnd + 1}–${Math.min(totalPages, windowEnd + PAGE_WINDOW)})`}
+                className="px-2 h-7 rounded-lg border border-white/10 flex items-center justify-center text-[10px] text-zinc-400 hover:text-white transition-colors"
+              >
+                »
+              </button>
+            )}
           </div>
         </div>
       )}

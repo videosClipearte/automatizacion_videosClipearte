@@ -16,7 +16,6 @@ import {
 } from '@/lib/services/telegramService';
 import { getStoredSupabaseConfig, getSupabase } from '@/lib/supabase';
 import { createNotification } from '@/lib/services/notificationService';
-import { verifyScraperPost } from '@/lib/services/scraperService';
 import {
   cleanupConfirmedMonetizedDriveVideos,
   getGoogleDriveToken,
@@ -635,37 +634,6 @@ export function PublicationScheduler() {
       }
     };
 
-    // Comprobador silencioso del Scraper para videos ENVIADOS:
-    // Solo cambia el estado a PUBLICADO cuando el scraper comprueba que la descripción coincide
-    const checkScraperVerifications = async () => {
-      const currentVideos = videosRef.current;
-      const sentVideos = currentVideos.filter(
-        (v) => v.estado === 'ENVIADO' && Boolean(v.post_url_publica && v.post_url_publica.startsWith('http'))
-      );
-      for (const v of sentVideos) {
-        const key = `scraped_verify_${v.id}`;
-        if (alertedDelaysRef.current.has(key)) continue;
-
-        const sentTime = v.enviado_en ? new Date(v.enviado_en).getTime() : new Date(v.programado_para).getTime();
-        // Dejar al menos 1 minuto desde el envío para que el contenido se registre en redes
-        if (Date.now() - sentTime < 60 * 1000) continue;
-
-        alertedDelaysRef.current.add(key);
-        const account = accountsRef.current.find((a) => a.id === v.cuenta_id);
-        const res = await verifyScraperPost(v, account);
-
-        if (res.success && res.is_live && res.description_matched) {
-          await updateVideoRef.current(v.id, {
-            estado: 'PUBLICADO',
-            publicado_en: new Date(),
-            post_url_publica: res.post_url,
-            vistas_obtenidas: res.vistas,
-          });
-          console.log(`[PublicationScheduler] 🎯 Scraper confirmó video "${v.titulo}". Estado -> PUBLICADO.`);
-        }
-      }
-    };
-
     // Sincronizador periódico seguro de vistas (anti-penalización) para videos confirmados por Telegram y YouTube
     const syncPublishedViewsSafely = async () => {
       if (typeof window === 'undefined' || isSyncingViewsRef.current) return;
@@ -730,7 +698,6 @@ export function PublicationScheduler() {
       // Verificación inicial inmediata al detectar trabajo
       checkScheduledPublications();
       checkToleranceAlerts();
-      checkScraperVerifications();
 
       // Intervalo de publicaciones cada 60s (optimizado de 15s a 60s)
       const interval = setInterval(() => {
@@ -738,7 +705,6 @@ export function PublicationScheduler() {
         if (typeof document !== 'undefined' && document.hidden) return;
         checkDailyQuotaAlert();
         checkToleranceAlerts();
-        checkScraperVerifications();
       }, 60000);
 
       return () => {

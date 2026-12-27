@@ -16,6 +16,8 @@ import {
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { getSupabase } from '@/lib/supabase';
+import { MAX_MONITOR_REELS, MONID_VIDEOS_PER_CALL } from '@/lib/monid/monidTypes';
+import { MonidGrowthPanel } from '@/components/analytics/MonidGrowthPanel';
 
 interface ExtractedProfileData {
   nickname?: string;
@@ -122,6 +124,7 @@ export function ScraperMonitor() {
   const [editingReelId, setEditingReelId] = useState<string | null>(null);
   const [editViewsInput, setEditViewsInput] = useState<string>('');
   const [savingViewsId, setSavingViewsId] = useState<string | null>(null);
+  const [monidRefreshTick, setMonidRefreshTick] = useState<number>(0);
 
   const platformColor = selectedAccount
     ? getPlatformColor(selectedAccount.plataforma)
@@ -174,8 +177,9 @@ export function ScraperMonitor() {
           setTrackedReels(data.trackedReels);
         }
 
-        // 2. Refrescar el store global de videos de Supabase para reflejar confirmaciones de Telegram
+        // 2. Refrescar el store global de videos de Supabase y notificar al panel de diagnóstico IA
         await refreshData();
+        setMonidRefreshTick((t) => t + 1);
 
         setLiveReelsStatus('done');
         setReelFeedback({
@@ -274,7 +278,8 @@ export function ScraperMonitor() {
     const urls = bulkUrlsInput
       .split('\n')
       .map((u) => u.trim())
-      .filter(Boolean);
+      .filter(Boolean)
+      .slice(0, MAX_MONITOR_REELS);
     if (urls.length === 0) return;
 
     setImportingBulk(true);
@@ -500,7 +505,9 @@ export function ScraperMonitor() {
         matchedKeywords: [],
       }));
 
-    return [...pubReels, ...standaloneTracked];
+    return [...pubReels, ...standaloneTracked]
+      .slice(0, MAX_MONITOR_REELS)
+      .map((item, idx) => ({ ...item, posicion: idx + 1 }));
   }, [accountVideos, selectedAccount, campaigns, profileData, trackedReels]);
 
   return (
@@ -695,15 +702,15 @@ export function ScraperMonitor() {
         )}
       </div>
 
-      {/* ── 4. Cuadrícula de Reels extraídos y vinculados ── */}
+      {/* ── 4. Cuadrícula de Reels extraídos y vinculados (Máximo estricto: 5 reels) ── */}
       <div>
         <div className="flex items-center justify-between mb-3">
           <div className="flex items-center gap-2">
             <h4 className="text-xs font-bold text-white tracking-wide uppercase">
-              Reels de @{selectedAccount?.username}
+              Últimos {MAX_MONITOR_REELS} Reels de @{selectedAccount?.username}
             </h4>
             <span className="text-[10px] text-zinc-400 font-mono">
-              ({displayReels.length} en sistema · {profileData?.videoCount || 0} en red social)
+              (Mostrando {displayReels.length}/{MAX_MONITOR_REELS} en pantalla · {MONID_VIDEOS_PER_CALL} sincronizados en 1 llamada · {profileData?.videoCount || 0} en perfil)
             </span>
           </div>
           <span className="text-[10px] text-orange-400">
@@ -860,6 +867,21 @@ export function ScraperMonitor() {
         )}
       </div>
 
+      {/* ── 4.5. Análisis Completo de la Cuenta con IA (justo debajo de los 5 reels) ── */}
+      <MonidGrowthPanel
+        account={selectedAccount}
+        refreshSignal={monidRefreshTick}
+        onAfterCycle={() => {
+          refreshData();
+          if (selectedAccId) {
+            fetch(`/api/reels-rastreados?cuenta_id=${selectedAccId}`)
+              .then((r) => r.json())
+              .then((d) => setTrackedReels((d.reels || []).slice(0, MAX_MONITOR_REELS)))
+              .catch(() => {});
+          }
+        }}
+      />
+
       {/* ── 5. Últimos Reels de la Cuenta · Rastreados Manualmente ── */}
       <div className="space-y-4">
         {/* Header */}
@@ -887,7 +909,7 @@ export function ScraperMonitor() {
           <div className="flex items-center gap-2">
             <Link2 size={13} className="text-violet-400" />
             <p className="text-xs font-bold text-white">
-              Pegar URLs de TikTok/Instagram (hasta 10, una por línea)
+              Pegar URLs de TikTok/Instagram (máximo {MAX_MONITOR_REELS}, una por línea)
             </p>
           </div>
           <p className="text-[11px] text-zinc-400 leading-relaxed">

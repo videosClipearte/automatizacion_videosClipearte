@@ -56,7 +56,6 @@ import { generateWithGemini, generateDescriptionFromAudio, generateDescriptionFr
 import { extractAudioFromVideo, VideoAudioPayload } from '@/lib/services/videoAudioExtractorService';
 import { format } from 'date-fns';
 import { createNotification } from '@/lib/services/notificationService';
-import { verifyScraperPost } from '@/lib/services/scraperService';
 import { monetizarClipEnClipearte } from '@/lib/services/clipearteService';
 import { DatePicker } from '@/components/ui/DatePicker';
 import { TimePicker } from '@/components/ui/TimePicker';
@@ -1375,42 +1374,6 @@ function VideoDetailDialog({ videoId }: { videoId: string }) {
       useAppStore.getState().setDriveUploadError(video.id, e?.message || 'Error inesperado');
     } finally {
       setRetryingDrive(false);
-    }
-  };
-
-  // Comprobar con Scraper Silencioso si el post ya está en redes y coincide la descripción
-  const handleVerifyWithScraper = async () => {
-    if (!video) return;
-    setVerifyingScraper(true);
-    setScraperFeedback(null);
-
-    try {
-      const res = await verifyScraperPost(video, account);
-      setVerifyingScraper(false);
-
-      if (res.success && res.is_live && res.description_matched) {
-        await updateVideo(video.id, {
-          estado: 'PUBLICADO',
-          publicado_en: new Date(),
-          post_url_publica: res.post_url,
-          vistas_obtenidas: res.vistas,
-        });
-        setScraperFeedback({
-          success: true,
-          msg: res.message,
-        });
-      } else {
-        setScraperFeedback({
-          success: false,
-          msg: res.message,
-        });
-      }
-    } catch (err: any) {
-      setVerifyingScraper(false);
-      setScraperFeedback({
-        success: false,
-        msg: `Error al ejecutar scraper: ${err?.message || 'Fallo de conexión'}`,
-      });
     }
   };
 
