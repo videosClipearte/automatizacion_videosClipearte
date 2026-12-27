@@ -220,10 +220,28 @@ export class MonidClient {
     tier: 'FREE' | 'PAID_CATALOG',
     estimatedCostUsd: number,
     opts: MonidRunCallOptions,
-    isRetry = false
+    isRetry = false,
+    inputMode: 'body' | 'queryParams' = 'queryParams'
   ): Promise<MonidRunResult<T>> {
     const now = this.nowFn();
     const { utcDay, utcHour } = getUtcDayAndHour(now);
+
+    const maxCost =
+      tier === 'FREE'
+        ? 0
+        : Number(Math.max(0, Math.min(estimatedCostUsd, this.config.maxPaidSpendUsd)).toFixed(6));
+
+    // Monid /v1/run exige `input` (no `params`) y `maxCost` para proteger el saldo.
+    // Los endpoints /free/tiktok/* suelen usar `queryParams` o `body`; soportamos fallback automático si devuelve 400/422.
+    const requestPayload = {
+      provider,
+      endpoint,
+      maxCost,
+      input:
+        inputMode === 'queryParams'
+          ? { queryParams: opts.params }
+          : { body: opts.params },
+    };
 
     const response = await this.fetchFn(MONID_RUN_URL, {
       method: 'POST',
@@ -231,11 +249,7 @@ export class MonidClient {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${this.config.apiKey.trim()}`,
       },
-      body: JSON.stringify({
-        provider,
-        endpoint,
-        params: opts.params,
-      }),
+      body: JSON.stringify(requestPayload),
     });
 
     const rawText = await response.text();
@@ -244,6 +258,31 @@ export class MonidClient {
       parsed = rawText ? JSON.parse(rawText) : {};
     } catch {
       parsed = { raw: rawText };
+    }
+
+    // Reintentar una sola vez alternando `queryParams` <-> `body` si Monid rechaza la ubicación de entrada (400/422)
+    if (!isRetry && (response.status === 400 || response.status === 422)) {
+      const altMode: 'body' | 'queryParams' = inputMode === 'queryParams' ? 'body' : 'queryParams';
+      const errHint = String(parsed?.error?.message || parsed?.message || rawText || '').toLowerCase();
+      if (
+        errHint.includes('input') ||
+        errHint.includes('body') ||
+        errHint.includes('query') ||
+        errHint.includes('required') ||
+        errHint.includes('invalid') ||
+        errHint.includes('schema') ||
+        response.status === 422
+      ) {
+        return this.executeHttpRun<T>(
+          provider,
+          endpoint,
+          tier,
+          estimatedCostUsd,
+          opts,
+          true,
+          altMode
+        );
+      }
     }
 
     // Caso RATE_LIMITED desde Monid
@@ -295,10 +334,12 @@ export class MonidClient {
     }
 
     if (!response.ok) {
-      const errMsg =
+      const detail =
         parsed?.error?.message ||
+        parsed?.error ||
         parsed?.message ||
-        `Monid HTTP ${response.status} en ${endpoint}`;
+        (rawText ? rawText.slice(0, 240) : '');
+      const errMsg = `Monid HTTP ${response.status} en ${endpoint}${detail ? `: ${typeof detail === 'string' ? detail : JSON.stringify(detail)}` : ''}`;
       await this.storage.recordLedger({
         executed_at: now.toISOString(),
         utc_day: utcDay,
@@ -313,7 +354,9 @@ export class MonidClient {
         run_context: opts.runContext,
         error_message: errMsg,
       });
-      throw new Error(errMsg);
+      const err: any = new Error(errMsg);
+      err.httpStatus = response.status;
+      throw err;
     }
 
     const billedUsd =

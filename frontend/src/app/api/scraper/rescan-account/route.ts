@@ -63,47 +63,64 @@ export async function POST(req: NextRequest) {
     const cleanUser = String(cuenta.username || '').replace(/^@/, '').trim();
     const platform = String(cuenta.plataforma || 'tiktok').toLowerCase();
 
-    // ── Flujo TikTok unificado con Monid + Auditoría IA (máx. 5 reels) ───────
+    // ── Flujo TikTok unificado con Monid + Auditoría IA (máx. 5 reels en UI, 20 en 1 llamada) ──
     if (platform === 'tiktok') {
-      const cycle = await runAccountGrowthCycle({
-        cuentaId: cuenta_id,
-        handle: cleanUser,
-        runAudit: true,
-        dryRunOverride: typeof dry_run === 'boolean' ? dry_run : undefined,
-      });
+      try {
+        const cycle = await runAccountGrowthCycle({
+          cuentaId: cuenta_id,
+          handle: cleanUser,
+          runAudit: true,
+          dryRunOverride: typeof dry_run === 'boolean' ? dry_run : undefined,
+        });
 
-      const totalVistas = cycle.recent5Reels.reduce((s, v) => s + (v.views || 0), 0);
-      const { data: updatedTracked } = await db
-        .from('reels_rastreados')
-        .select('*')
-        .eq('cuenta_id', cuenta_id)
-        .order('fecha_publicacion', { ascending: false })
-        .limit(MAX_MONITOR_REELS);
+        const totalVistas = cycle.recent5Reels.reduce((s, v) => s + (v.views || 0), 0);
+        const { data: updatedTracked } = await db
+          .from('reels_rastreados')
+          .select('*')
+          .eq('cuenta_id', cuenta_id)
+          .order('fecha_publicacion', { ascending: false })
+          .limit(MAX_MONITOR_REELS);
 
-      return NextResponse.json({
-        success: true,
-        profileData: {
-          nickname: cycle.profile.nickname,
-          bio: cycle.profile.bio,
-          avatarUrl: cycle.profile.avatarUrl,
-          profileUrl: `https://www.tiktok.com/@${cleanUser}`,
-          videoCount: cycle.profile.videoCount,
-          heartCount: cycle.profile.heartCount,
-          followerCount: cycle.profile.followerCount,
-          htmlOk: true,
-          httpStatus: 200,
+        return NextResponse.json({
+          success: true,
+          profileData: {
+            nickname: cycle.profile.nickname,
+            bio: cycle.profile.bio,
+            avatarUrl: cycle.profile.avatarUrl,
+            profileUrl: `https://www.tiktok.com/@${cleanUser}`,
+            videoCount: cycle.profile.videoCount,
+            heartCount: cycle.profile.heartCount,
+            followerCount: cycle.profile.followerCount,
+            htmlOk: true,
+            httpStatus: 200,
+            message: cycle.fromDryRun
+              ? `Dry Run activo ($0.00): reels simulados y análisis generado.`
+              : `Monid Free API ($0.00): reels sincronizados y cuenta auditada.`,
+          },
+          monidCycle: cycle,
+          reelsActualizados: cycle.recent5Reels.length,
+          totalVistas,
+          trackedReels: (updatedTracked || []).slice(0, MAX_MONITOR_REELS),
           message: cycle.fromDryRun
-            ? `Dry Run activo ($0.00): 5 reels simulados y análisis generado.`
-            : `Monid Free API ($0.00): ${cycle.recent5Reels.length} reels sincronizados y cuenta auditada.`,
-        },
-        monidCycle: cycle,
-        reelsActualizados: cycle.recent5Reels.length,
-        totalVistas,
-        trackedReels: (updatedTracked || []).slice(0, MAX_MONITOR_REELS),
-        message: cycle.fromDryRun
-          ? `🧪 Simulación Dry Run completada para @${cleanUser} (${cycle.recent5Reels.length} reels · $0.00).`
-          : `✅ @${cleanUser}: ${cycle.recent5Reels.length} reels sincronizados vía Monid ($0.00) y análisis IA actualizado.`,
-      });
+            ? `🧪 Simulación Dry Run completada para @${cleanUser} (${cycle.recent5Reels.length} reels mostrados · $0.00).`
+            : `✅ @${cleanUser}: reels sincronizados vía Monid ($0.00) y análisis IA actualizado.`,
+        });
+      } catch (monidErr: any) {
+        const status =
+          monidErr?.code === 'RATE_LIMITED'
+            ? 429
+            : monidErr?.httpStatus && monidErr.httpStatus >= 400 && monidErr.httpStatus < 600
+            ? monidErr.httpStatus
+            : 502;
+        return NextResponse.json(
+          {
+            success: false,
+            code: monidErr?.code || 'MONID_ERROR',
+            error: monidErr?.message || 'Error consultando Monid API para TikTok',
+          },
+          { status }
+        );
+      }
     }
 
     // ── Flujo YouTube / Instagram / Facebook (acotado a máx. 5 reels) ─────────

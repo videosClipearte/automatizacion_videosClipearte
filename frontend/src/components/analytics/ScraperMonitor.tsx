@@ -188,12 +188,13 @@ export function ScraperMonitor() {
         });
       } else {
         // Fallback al inspector de perfil estándar
+        const primaryError = data?.error || `HTTP ${res.status} al re-escanear la cuenta.`;
         const fallbackRes = await fetch('/api/scraper/inspect-profile', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ username, platform }),
         });
-        const fbData = await fallbackRes.json();
+        const fbData = await fallbackRes.json().catch(() => ({}));
         if (fallbackRes.ok && fbData.success) {
           setProfileData({
             nickname: fbData.nickname,
@@ -209,12 +210,26 @@ export function ScraperMonitor() {
             lastChecked: new Date().toLocaleTimeString(),
           });
           await refreshData();
+          setReelFeedback({
+            success: true,
+            msg: fbData.message || `Perfil @${username} actualizado.`,
+          });
+        } else {
+          setLiveReelsStatus('empty');
+          setReelFeedback({
+            success: false,
+            msg: `Error al re-escanear @${username}: ${fbData?.error || primaryError}`,
+          });
         }
       }
     } catch (err: any) {
       console.warn('Error al re-escanear perfil y reels:', err);
       setLiveReelsStatus('empty');
       setLiveReelsDebug(`Error de red: ${err?.message}`);
+      setReelFeedback({
+        success: false,
+        msg: `Error de red al re-escanear: ${err?.message || 'Sin respuesta del servidor'}`,
+      });
     } finally {
       setProbing(false);
     }

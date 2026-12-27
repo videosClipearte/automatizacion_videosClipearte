@@ -183,9 +183,15 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json(result);
   } catch (err: any) {
+    const status =
+      err?.code === 'RATE_LIMITED'
+        ? 429
+        : err?.httpStatus && err.httpStatus >= 400 && err.httpStatus < 600
+        ? err.httpStatus
+        : 500;
     return NextResponse.json(
-      { error: err?.message || 'Error inspeccionando perfil' },
-      { status: 500 }
+      { success: false, code: err?.code || 'MONID_ERROR', error: err?.message || 'Error inspeccionando perfil' },
+      { status }
     );
   }
 }
