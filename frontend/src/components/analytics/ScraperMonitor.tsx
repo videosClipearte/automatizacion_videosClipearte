@@ -125,6 +125,8 @@ export function ScraperMonitor() {
   const [editViewsInput, setEditViewsInput] = useState<string>('');
   const [savingViewsId, setSavingViewsId] = useState<string | null>(null);
   const [monidRefreshTick, setMonidRefreshTick] = useState<number>(0);
+  const [monidLiveReels, setMonidLiveReels] = useState<LiveReelItem[]>([]);
+  const [monidIsDryRun, setMonidIsDryRun] = useState<boolean>(false);
 
   const platformColor = selectedAccount
     ? getPlatformColor(selectedAccount.plataforma)
@@ -175,6 +177,24 @@ export function ScraperMonitor() {
 
         if (Array.isArray(data.trackedReels)) {
           setTrackedReels(data.trackedReels);
+        }
+
+        if (Array.isArray(data.monidCycle?.recent5Reels) && data.monidCycle.recent5Reels.length > 0) {
+          setMonidIsDryRun(Boolean(data.monidCycle.fromDryRun));
+          setMonidLiveReels(
+            data.monidCycle.recent5Reels.slice(0, MAX_MONITOR_REELS).map((r: any) => ({
+              id: String(r.tiktokVideoId || r.id),
+              url: r.postUrl || r.url || '',
+              desc: r.caption || r.desc || '',
+              views: Number(r.views) || 0,
+              likes: Number(r.likes) || 0,
+              comments: Number(r.comments) || 0,
+              timestamp: r.publishedAt
+                ? Math.floor(new Date(r.publishedAt).getTime() / 1000)
+                : undefined,
+              coverUrl: r.coverUrl || '',
+            }))
+          );
         }
 
         // 2. Refrescar el store global de videos de Supabase y notificar al panel de diagnóstico IA
@@ -237,12 +257,55 @@ export function ScraperMonitor() {
 
   const selectedAccId = selectedAccount?.id;
 
-  // Cargar reels rastreados desde Supabase y sincronizar vistas de forma segura al cambiar de cuenta
+  // Cargar reels rastreados y snapshots reales de Monid desde BD (0 llamadas extra a la API)
   useEffect(() => {
     if (!selectedAccId) return;
+    setMonidLiveReels([]);
+    setMonidIsDryRun(false);
+
     fetch(`/api/reels-rastreados?cuenta_id=${selectedAccId}`)
       .then((r) => r.json())
       .then((d) => setTrackedReels(d.reels || []))
+      .catch(() => {});
+
+    fetch(`/api/analytics/monid/summary?cuenta_id=${encodeURIComponent(selectedAccId)}`)
+      .then((r) => r.json())
+      .then((s) => {
+        if (s?.success && Array.isArray(s.recent5Reels) && s.recent5Reels.length > 0) {
+          setMonidIsDryRun(Boolean(s.dryRunConfigured && !s.hasMonidKey));
+          setMonidLiveReels(
+            s.recent5Reels.slice(0, MAX_MONITOR_REELS).map((r: any) => ({
+              id: String(r.tiktokVideoId || r.id),
+              url: r.postUrl || r.url || '',
+              desc: r.caption || r.desc || '',
+              views: Number(r.views) || 0,
+              likes: Number(r.likes) || 0,
+              comments: Number(r.comments) || 0,
+              timestamp: r.publishedAt
+                ? Math.floor(new Date(r.publishedAt).getTime() / 1000)
+                : undefined,
+              coverUrl: r.coverUrl || '',
+            }))
+          );
+        }
+        if (s?.success && s.profile) {
+          setProfileData({
+            nickname: s.profile.nickname || selectedAccount?.username,
+            bio: s.profile.bio || '',
+            avatarUrl: s.profile.avatarUrl || '',
+            profileUrl: `https://www.tiktok.com/@${(s.profile.handle || selectedAccount?.username || '').replace(/^@/, '')}`,
+            videoCount: Number(s.profile.videoCount) || 0,
+            heartCount: Number(s.profile.heartCount) || 0,
+            followerCount: Number(s.profile.followerCount) || 0,
+            htmlOk: true,
+            httpStatus: 200,
+            message: 'Cargado desde snapshot Monid en BD',
+            lastChecked: s.profile.lastIngestedAt
+              ? new Date(s.profile.lastIngestedAt).toLocaleTimeString()
+              : new Date().toLocaleTimeString(),
+          });
+        }
+      })
       .catch(() => {});
 
     fetch('/api/scraper/extract-views', {
@@ -436,94 +499,106 @@ export function ScraperMonitor() {
     }
   };
 
-  // Lista de Reels procesados: enlaza publicaciones con los datos de reels_rastreados
+  // Lista de los 5 Reels mostrados en Monitor del Scraper:
+  // PRIORIDAD 1 (TikTok): reels reales extraídos por Monid (/free/tiktok/videos) o snapshots guardados en BD.
+  // PRIORIDAD 2 (Fallback): reels_rastreados con URL real o publicaciones del calendario si aún no se escaneó.
   const displayReels = useMemo<ScrapedReelItem[]>(() => {
     if (!selectedAccount) return [];
 
-    const sorted = [...accountVideos].sort((a, b) => {
-      const dateA = a.publicado_en ? new Date(a.publicado_en).getTime() : new Date(a.programado_para).getTime();
-      const dateB = b.publicado_en ? new Date(b.publicado_en).getTime() : new Date(b.programado_para).getTime();
-      return dateB - dateA;
+    // 1. Si existen reels extraídos en vivo por Monid, mostrar SIEMPRE esos 5 reales primero
+    if (monidLiveReels.length > 0) {
+      return monidLiveReels
+        .slice(0, MAX_MONITOR_REELS)
+        .map((r, idx) => {
+          const cleanTitle =
+            (r.desc || '').replace(/#[\p{L}\p{N}_]+/gu, '').trim().slice(0, 80) ||
+            `Reel ${r.id.slice(-6)}`;
+          const tags = extractHashtags(undefined, r.desc);
+          return {
+            id: r.id,
+            posicion: idx + 1,
+            titulo: cleanTitle,
+            descripcionReal: r.desc || 'Sin descripción extraída',
+            vistas: Number(r.views) || 0,
+            likes: Number(r.likes) || 0,
+            postUrl:
+              r.url && r.url.startsWith('http')
+                ? r.url
+                : `https://www.tiktok.com/@${selectedAccount.username.replace(/^@/, '')}/video/${r.id}`,
+            fecha: r.timestamp ? new Date(r.timestamp * 1000) : new Date(),
+            origen: 'scraped_live' as const,
+            campaignName: monidIsDryRun ? 'Simulación Dry Run' : 'Monid En Vivo',
+            campaignHashtags: tags,
+            matchedKeywords: tags,
+          };
+        });
+    }
+
+    // 2. Fallback para cuentas aún sin snapshots de Monid: priorizar reels_rastreados reales sobre publicaciones en 0
+    const sortedTracked = [...trackedReels].sort((a, b) => {
+      const da = new Date(a.fecha_publicacion || a.fecha_registro).getTime();
+      const db = new Date(b.fecha_publicacion || b.fecha_registro).getTime();
+      return db - da;
     });
 
-    const pubReels: ScrapedReelItem[] = sorted.map((video, index) => {
-      const camp = campaigns.find((c) => c.id === video.campana_id)
-        || campaigns.find((c) => c.cuentas_ids?.includes(selectedAccount.id))
-        || campaigns[0];
+    const trackedItems: ScrapedReelItem[] = sortedTracked.map((tr, idx) => ({
+      id: tr.id,
+      posicion: idx + 1,
+      titulo: tr.titulo || `Reel de @${selectedAccount.username}`,
+      descripcionReal: tr.descripcion || 'Sin descripción extraída',
+      vistas: tr.vistas || 0,
+      likes: tr.likes || 0,
+      postUrl: tr.url,
+      fecha: tr.fecha_publicacion ? new Date(tr.fecha_publicacion) : new Date(tr.fecha_registro),
+      origen: 'registrado_con_url' as const,
+      campaignName: 'Rastreado en vivo',
+      campaignHashtags: extractHashtags(undefined, tr.descripcion),
+      matchedKeywords: [],
+    }));
 
-      const campaignName = camp?.nombre || 'Campaña General';
-      const campaignHashtags = extractHashtags(camp?.hashtags_base, video.descripcion_aprobada_ia);
+    if (trackedItems.length >= MAX_MONITOR_REELS) {
+      return trackedItems.slice(0, MAX_MONITOR_REELS);
+    }
 
-      // Buscar si este video está enlazado a algún reel de reels_rastreados
-      const matchedTracked = trackedReels.find(
-        (tr) => (tr.publicacion_id && tr.publicacion_id === video.id) ||
-                (video.post_url_publica && tr.url === video.post_url_publica)
-      );
+    const trackedPubIds = new Set(trackedReels.map((t) => t.publicacion_id).filter(Boolean));
+    const pubReels: ScrapedReelItem[] = [...accountVideos]
+      .filter((v) => !trackedPubIds.has(v.id))
+      .sort((a, b) => {
+        const dateA = a.publicado_en ? new Date(a.publicado_en).getTime() : new Date(a.programado_para).getTime();
+        const dateB = b.publicado_en ? new Date(b.publicado_en).getTime() : new Date(b.programado_para).getTime();
+        return dateB - dateA;
+      })
+      .map((video, index) => {
+        const camp = campaigns.find((c) => c.id === video.campana_id)
+          || campaigns.find((c) => c.cuentas_ids?.includes(selectedAccount.id))
+          || campaigns[0];
+        const campaignHashtags = extractHashtags(camp?.hashtags_base, video.descripcion_aprobada_ia);
+        const hasValidUrl = Boolean(
+          video.post_url_publica && video.post_url_publica.startsWith('http') && video.post_url_publica !== '#'
+        );
 
-      const effectiveViews = Math.max(video.vistas_obtenidas || 0, matchedTracked?.vistas || 0);
+        return {
+          id: video.id,
+          posicion: trackedItems.length + index + 1,
+          titulo: video.titulo,
+          descripcionReal: video.descripcion_aprobada_ia || 'Sin descripción extraída',
+          vistas: video.vistas_obtenidas || 0,
+          likes: 0,
+          postUrl: hasValidUrl
+            ? video.post_url_publica!
+            : `${profileData?.profileUrl || `https://${selectedAccount.plataforma}.com/@${selectedAccount.username.replace('@', '')}`}`,
+          fecha: video.publicado_en ? new Date(video.publicado_en) : new Date(video.programado_para),
+          origen: hasValidUrl ? 'registrado_con_url' : 'pendiente_url',
+          campaignName: camp?.nombre || 'Campaña General',
+          campaignHashtags,
+          matchedKeywords: campaignHashtags,
+        };
+      });
 
-      const hasValidUrl =
-        (video.post_url_publica && video.post_url_publica.startsWith('http') && video.post_url_publica !== '#') ||
-        (matchedTracked?.url && matchedTracked.url.startsWith('http') && !matchedTracked.url.includes('#pub_'));
-
-      const reelUrl = (video.post_url_publica && video.post_url_publica.startsWith('http') && video.post_url_publica !== '#')
-        ? video.post_url_publica!
-        : (matchedTracked?.url && !matchedTracked.url.includes('#pub_'))
-        ? matchedTracked.url
-        : `${profileData?.profileUrl || `https://${selectedAccount.plataforma}.com/@${selectedAccount.username.replace('@', '')}`}`;
-
-      return {
-        id: video.id,
-        posicion: index + 1,
-        titulo: video.titulo,
-        descripcionReal: (matchedTracked?.descripcion && matchedTracked.descripcion.length > 5)
-          ? matchedTracked.descripcion
-          : (video.descripcion_aprobada_ia || 'Sin descripción extraída'),
-        vistas: effectiveViews,
-        likes: matchedTracked?.likes || 0,
-        postUrl: reelUrl,
-        fecha: video.publicado_en ? new Date(video.publicado_en) : new Date(video.programado_para),
-        origen: hasValidUrl ? 'registrado_con_url' : 'pendiente_url',
-        campaignName,
-        campaignHashtags,
-        matchedKeywords: campaignHashtags,
-      };
-    });
-
-    // También incluir reels de trackedReels que no tengan un video asociado en pubReels
-    const matchedTrackedIds = new Set(
-      accountVideos
-        .map((v) => {
-          const matched = trackedReels.find(
-            (tr) => (tr.publicacion_id && tr.publicacion_id === v.id) ||
-                    (v.post_url_publica && tr.url === v.post_url_publica)
-          );
-          return matched?.id;
-        })
-        .filter(Boolean)
-    );
-
-    const standaloneTracked: ScrapedReelItem[] = trackedReels
-      .filter((tr) => !matchedTrackedIds.has(tr.id))
-      .map((tr, idx) => ({
-        id: tr.id,
-        posicion: pubReels.length + idx + 1,
-        titulo: tr.titulo || `Reel de @${selectedAccount.username}`,
-        descripcionReal: tr.descripcion || 'Sin descripción extraída',
-        vistas: tr.vistas || 0,
-        likes: tr.likes || 0,
-        postUrl: tr.url,
-        fecha: tr.fecha_publicacion ? new Date(tr.fecha_publicacion) : new Date(tr.fecha_registro),
-        origen: 'registrado_con_url' as const,
-        campaignName: 'Rastreado en vivo',
-        campaignHashtags: [],
-        matchedKeywords: [],
-      }));
-
-    return [...pubReels, ...standaloneTracked]
+    return [...trackedItems, ...pubReels]
       .slice(0, MAX_MONITOR_REELS)
       .map((item, idx) => ({ ...item, posicion: idx + 1 }));
-  }, [accountVideos, selectedAccount, campaigns, profileData, trackedReels]);
+  }, [accountVideos, selectedAccount, campaigns, profileData, trackedReels, monidLiveReels, monidIsDryRun]);
 
   return (
     <GlassCard className="p-5 w-full space-y-4">
@@ -737,7 +812,8 @@ export function ScraperMonitor() {
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
             {displayReels.map((reel) => {
               const isEditingThis = editingReelId === reel.id;
-              const hasDirectUrl = reel.origen === 'registrado_con_url';
+              const hasDirectUrl =
+                reel.origen === 'scraped_live' || reel.origen === 'registrado_con_url';
 
               return (
                 <div
@@ -892,6 +968,28 @@ export function ScraperMonitor() {
             fetch(`/api/reels-rastreados?cuenta_id=${selectedAccId}`)
               .then((r) => r.json())
               .then((d) => setTrackedReels((d.reels || []).slice(0, MAX_MONITOR_REELS)))
+              .catch(() => {});
+            fetch(`/api/analytics/monid/summary?cuenta_id=${encodeURIComponent(selectedAccId)}`)
+              .then((r) => r.json())
+              .then((s) => {
+                if (s?.success && Array.isArray(s.recent5Reels) && s.recent5Reels.length > 0) {
+                  setMonidIsDryRun(Boolean(s.dryRunConfigured && !s.hasMonidKey));
+                  setMonidLiveReels(
+                    s.recent5Reels.slice(0, MAX_MONITOR_REELS).map((r: any) => ({
+                      id: String(r.tiktokVideoId || r.id),
+                      url: r.postUrl || r.url || '',
+                      desc: r.caption || r.desc || '',
+                      views: Number(r.views) || 0,
+                      likes: Number(r.likes) || 0,
+                      comments: Number(r.comments) || 0,
+                      timestamp: r.publishedAt
+                        ? Math.floor(new Date(r.publishedAt).getTime() / 1000)
+                        : undefined,
+                      coverUrl: r.coverUrl || '',
+                    }))
+                  );
+                }
+              })
               .catch(() => {});
           }
         }}
