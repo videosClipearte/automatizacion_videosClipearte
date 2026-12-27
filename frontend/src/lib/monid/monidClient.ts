@@ -229,7 +229,7 @@ export class MonidClient {
     estimatedCostUsd: number,
     opts: MonidRunCallOptions,
     isRetry = false,
-    inputMode: 'body' | 'queryParams' = 'queryParams'
+    inputMode: 'body' | 'queryParams' = 'body'
   ): Promise<MonidRunResult<T>> {
     const now = this.nowFn();
     const { utcDay, utcHour } = getUtcDayAndHour(now);
@@ -453,7 +453,7 @@ export class MonidClient {
     const res = await this.run<any>({
       endpoint: '/free/tiktok/profile',
       provider: 'sft',
-      params: { username: cleanHandle, handle: cleanHandle },
+      params: { handle: cleanHandle },
       runContext,
       dedupKey: `profile:${cleanHandle.toLowerCase()}`,
     });
@@ -473,7 +473,7 @@ export class MonidClient {
   }
 
   /**
-   * Obtiene hasta `MONID_VIDEOS_PER_CALL` (20) reels recientes juntos en 1 sola llamada gratuita ($0.00).
+   * Obtiene hasta `MONID_VIDEOS_PER_CALL` (10, tope real de Monid) reels recientes juntos en 1 sola llamada gratuita ($0.00).
    */
   public async fetchTikTokAccountVideos(
     handle: string,
@@ -486,7 +486,7 @@ export class MonidClient {
     const res = await this.run<any>({
       endpoint: '/free/tiktok/videos',
       provider: 'sft',
-      params: { username: cleanHandle, handle: cleanHandle, count: safeLimit, limit: safeLimit },
+      params: { handle: cleanHandle, limit: safeLimit },
       runContext,
       dedupKey: `videos:${cleanHandle.toLowerCase()}`,
     });
@@ -517,7 +517,7 @@ export class MonidClient {
       provider: 'sft',
       params: videoIdOrUrl.startsWith('http')
         ? { url: videoIdOrUrl }
-        : { video_id: videoIdOrUrl, id: videoIdOrUrl },
+        : { video_id: videoIdOrUrl },
       runContext,
       dedupKey: `video:${videoIdOrUrl}`,
       paidFallbackEndpoint: '/tiktok/video',
@@ -534,10 +534,7 @@ export class MonidClient {
     const res = await this.run<any>({
       endpoint: '/free/tiktok/transcript',
       provider: 'sft',
-      params: {
-        video_id: tiktokVideoId,
-        ...(postUrl ? { url: postUrl } : {}),
-      },
+      params: postUrl ? { url: postUrl } : { video_id: tiktokVideoId },
       runContext: 'SELECTIVE_AUDIT',
       dedupKey: `transcript:${tiktokVideoId}`,
     });
@@ -564,16 +561,15 @@ export class MonidClient {
   public async fetchVideoComments(
     tiktokVideoId: string,
     postUrl?: string,
-    limit = 25
+    limit = 20
   ): Promise<TopLevelComment[]> {
+    const safeLimit = Math.max(1, Math.min(25, limit));
     const res = await this.run<any>({
       endpoint: '/free/tiktok/comments',
       provider: 'sft',
       params: {
-        video_id: tiktokVideoId,
-        count: limit,
-        limit,
-        ...(postUrl ? { url: postUrl } : {}),
+        ...(postUrl ? { url: postUrl } : { video_id: tiktokVideoId }),
+        limit: safeLimit,
       },
       runContext: 'SELECTIVE_AUDIT',
       dedupKey: `comments:${tiktokVideoId}`,
@@ -603,10 +599,11 @@ export class MonidClient {
     query: string,
     limit = 5
   ): Promise<NormalizedTikTokVideo[]> {
+    const safeLimit = Math.max(1, Math.min(10, limit));
     const res = await this.run<any>({
       endpoint: '/free/tiktok/search',
       provider: 'sft',
-      params: { query, keyword: query, count: limit, limit },
+      params: { query, limit: safeLimit },
       runContext: 'NICHE_INTEL_EXPLICIT',
       dedupKey: `search:${query.toLowerCase().trim()}`,
     });

@@ -19,7 +19,7 @@ function makeConfig(overrides?: Partial<MonidRuntimeConfig>): MonidRuntimeConfig
     paidFallbackOnRateLimit: false,
     anomalyWindowN: 10,
     anomalyThresholdPct: 0.4,
-    videosPerCall: 20,
+    videosPerCall: 10,
     maxMonitorReels: 5,
     ...overrides,
   };
@@ -99,8 +99,8 @@ describe('MonidClient — Costos, Cuotas (50/h · 200/d UTC), RATE_LIMITED y Pre
     const videos = await client.fetchTikTokAccountVideos('mi_cuenta');
     assert.equal(calls, 2);
     assert.deepEqual(sleptMs, [3000]);
-    // Verifica que trae 20 reels juntos en 1 sola llamada (MONID_VIDEOS_PER_CALL = 20)
-    assert.equal(videos.length, 20);
+    // Verifica que trae hasta 10 reels juntos en 1 sola llamada (tope real de Monid: limit <= 10)
+    assert.equal(videos.length, 10);
     assert.equal(storage.ledger[0].monid_status, 'RATE_LIMITED');
     assert.equal(storage.ledger[1].monid_status, 'OK');
   });
@@ -167,7 +167,7 @@ describe('MonidClient — Costos, Cuotas (50/h · 200/d UTC), RATE_LIMITED y Pre
     );
   });
 
-  it('5. Modo dry_run devuelve 20 reels juntos en 1 llamada con $0.00 gastado y sin hacer peticiones HTTP', async () => {
+  it('5. Modo dry_run devuelve 10 reels juntos en 1 llamada con $0.00 gastado y sin hacer peticiones HTTP', async () => {
     const storage = new InMemoryMonidStorage();
     let networkTouched = false;
 
@@ -182,7 +182,7 @@ describe('MonidClient — Costos, Cuotas (50/h · 200/d UTC), RATE_LIMITED y Pre
 
     const videos = await client.fetchTikTokAccountVideos('demo_acc');
     assert.equal(networkTouched, false);
-    assert.equal(videos.length, 20);
+    assert.equal(videos.length, 10);
     const quota = await storage.getQuotaSnapshot();
     assert.equal(quota.dailyFreeUsed, 0);
     assert.equal(quota.lifetimePaidSpendUsd, 0);

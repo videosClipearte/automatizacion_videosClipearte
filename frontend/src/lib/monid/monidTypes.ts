@@ -1,8 +1,8 @@
 // src/lib/monid/monidTypes.ts
 import { z } from 'zod';
 
-// Cantidad de reels traídos juntos en 1 SOLA llamada gratuita a `/free/tiktok/videos` ($0.00)
-export const MONID_VIDEOS_PER_CALL = 20;
+// Cantidad máxima de reels permitida por Monid en 1 SOLA llamada gratuita a `/free/tiktok/videos` (limit <= 10)
+export const MONID_VIDEOS_PER_CALL = 10;
 
 // Máximo estricto de tarjetas de reels mostradas en la vista de Monitor del Scraper para no saturar la UI
 export const MAX_MONITOR_REELS = 5;

@@ -518,7 +518,7 @@ export async function runAccountGrowthCycle(params: {
           .run<any>({
             endpoint: '/free/tiktok/search',
             provider: 'sft',
-            params: { query: derivedTopicQuery, keyword: derivedTopicQuery, count: 5, limit: 5 },
+            params: { query: derivedTopicQuery, limit: 5 },
             runContext: 'SELECTIVE_AUDIT',
             dedupKey: searchDedupKey,
           })
