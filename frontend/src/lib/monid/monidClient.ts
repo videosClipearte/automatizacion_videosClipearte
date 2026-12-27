@@ -392,7 +392,16 @@ export class MonidClient {
       run_context: opts.runContext,
     });
 
-    const payload = parsed?.data !== undefined ? parsed.data : parsed?.result !== undefined ? parsed.result : parsed;
+    const payload =
+      parsed?.data !== undefined
+        ? parsed.data
+        : parsed?.output !== undefined
+        ? parsed.output
+        : parsed?.result !== undefined
+        ? parsed.result
+        : parsed?.response !== undefined
+        ? parsed.response
+        : parsed;
 
     return {
       data: payload as T,
@@ -486,16 +495,22 @@ export class MonidClient {
     const targetTotal = Math.max(1, Math.min(20, limit));
     const pageLimit = Math.min(MONID_VIDEOS_PER_CALL, targetTotal);
 
-    const extractItems = (data: any): any[] =>
-      Array.isArray(data)
-        ? data
-        : Array.isArray(data?.videos)
-        ? data.videos
-        : Array.isArray(data?.items)
-        ? data.items
-        : Array.isArray(data?.itemList)
-        ? data.itemList
-        : [];
+    const extractItems = (data: any): any[] => {
+      if (Array.isArray(data)) return data;
+      if (!data || typeof data !== 'object') return [];
+      const direct =
+        data.videos ||
+        data.items ||
+        data.itemList ||
+        data.aweme_list ||
+        data.list ||
+        data.results;
+      if (Array.isArray(direct)) return direct;
+      if (data.data) return extractItems(data.data);
+      if (data.output) return extractItems(data.output);
+      if (data.result) return extractItems(data.result);
+      return [];
+    };
 
     const extractCursor = (data: any): string | number | null => {
       const c =

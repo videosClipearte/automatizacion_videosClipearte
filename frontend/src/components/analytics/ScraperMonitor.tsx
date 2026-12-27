@@ -257,8 +257,8 @@ export function ScraperMonitor() {
 
   const selectedAccId = selectedAccount?.id;
 
-  // Cargar reels rastreados y snapshots reales de Monid desde BD (0 llamadas extra a la API)
-  // Incluye bandera `cancelled` para evitar que una respuesta lenta de otra cuenta sobrescriba la actual.
+  // Cargar la ÚLTIMA extracción de TikTok guardada en SQL (0 peticiones a TikTok/Monid al abrir la página).
+  // Solo se actualiza en TikTok cuando el usuario pulsa "Re-escanear perfil en vivo" o "Estimar Vistas y Auditar Lote".
   useEffect(() => {
     if (!selectedAccId) return;
     let cancelled = false;
@@ -307,31 +307,11 @@ export function ScraperMonitor() {
             followerCount: Number(s.profile.followerCount) || 0,
             htmlOk: true,
             httpStatus: 200,
-            message: 'Cargado desde snapshot Monid en BD',
+            message: 'Última extracción guardada en SQL (solo se actualiza al re-escanear)',
             lastChecked: s.profile.lastIngestedAt
-              ? new Date(s.profile.lastIngestedAt).toLocaleTimeString()
+              ? new Date(s.profile.lastIngestedAt).toLocaleString()
               : new Date().toLocaleTimeString(),
           });
-        }
-      })
-      .catch(() => {});
-
-    fetch('/api/scraper/extract-views', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ mode: 'sync_batch', cuentaId: selectedAccId, forceAll: false, maxSocialBatch: 4 }),
-    })
-      .then((r) => r.json())
-      .then((syncData) => {
-        if (cancelled) return;
-        if (syncData?.updated > 0) {
-          refreshData();
-          fetch(`/api/reels-rastreados?cuenta_id=${selectedAccId}`)
-            .then((r) => r.json())
-            .then((d) => {
-              if (!cancelled) setTrackedReels(d.reels || []);
-            })
-            .catch(() => {});
         }
       })
       .catch(() => {});
@@ -339,31 +319,7 @@ export function ScraperMonitor() {
     return () => {
       cancelled = true;
     };
-  }, [selectedAccId, refreshData]);
-
-  // Refrescar automáticamente cada 5 minutos (300,000 ms) en segundo plano respetando el enfriamiento anti-penalización
-  useEffect(() => {
-    if (!selectedAccId) return;
-    const FIVE_MINUTES_MS = 5 * 60 * 1000;
-    const interval = setInterval(() => {
-      // Optimización CPU: Si la pestaña no está visible, pausar peticiones de fondo
-      if (typeof document !== 'undefined' && document.hidden) return;
-      fetch('/api/scraper/extract-views', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mode: 'sync_batch', cuentaId: selectedAccId, forceAll: false, maxSocialBatch: 4 }),
-      })
-        .then(() => {
-          refreshData();
-          return fetch(`/api/reels-rastreados?cuenta_id=${selectedAccId}`);
-        })
-        .then((r) => r.json())
-        .then((d) => setTrackedReels(d.reels || []))
-        .catch(() => {});
-    }, FIVE_MINUTES_MS);
-
-    return () => clearInterval(interval);
-  }, [selectedAccId, refreshData]);
+  }, [selectedAccId]);
 
   // Importar múltiples URLs en bulk
   const handleBulkImport = async (e: React.FormEvent) => {
@@ -542,12 +498,15 @@ export function ScraperMonitor() {
   };
 
   // Lista de los 5 Reels mostrados en Monitor del Scraper:
-  // PRIORIDAD 1 (TikTok): reels reales extraídos por Monid (/free/tiktok/videos) o snapshots guardados en BD.
-  // PRIORIDAD 2 (Fallback): reels_rastreados con URL real o publicaciones del calendario si aún no se escaneó.
+  // - Para TikTok: muestra ÚNICAMENTE la última extracción real de TikTok guardada en SQL por Monid
+  //   (NO mezcla publicaciones del calendario con 0 vistas). Si aún no se ha escaneado, devuelve [] para
+  //   mostrar un aviso claro pidiendo pulsar "Re-escanear perfil en vivo".
+  // - Para otras redes (YouTube / Instagram / Facebook): usa reels_rastreados / publicaciones.
   const displayReels = useMemo<ScrapedReelItem[]>(() => {
     if (!selectedAccount) return [];
+    const isTikTokAcc = (selectedAccount.plataforma || '').toLowerCase() === 'tiktok';
 
-    // 1. Si existen reels extraídos en vivo por Monid, mostrar SIEMPRE esos 5 reales primero
+    // 1. Si existen reels extraídos de TikTok vía Monid, mostrar SIEMPRE esos 5
     if (monidLiveReels.length > 0) {
       return monidLiveReels
         .slice(0, MAX_MONITOR_REELS)
@@ -569,11 +528,16 @@ export function ScraperMonitor() {
                 : `https://www.tiktok.com/@${selectedAccount.username.replace(/^@/, '')}/video/${r.id}`,
             fecha: r.timestamp ? new Date(r.timestamp * 1000) : new Date(),
             origen: 'scraped_live' as const,
-            campaignName: monidIsDryRun ? 'Simulación Dry Run' : 'Monid En Vivo',
+            campaignName: monidIsDryRun ? 'Simulación Dry Run' : 'TikTok (caché SQL · Monid)',
             campaignHashtags: tags,
             matchedKeywords: tags,
           };
         });
+    }
+
+    // Para TikTok sin snapshot de Monid aún, NO mostrar publicaciones del calendario falsas con 0 vistas
+    if (isTikTokAcc) {
+      return [];
     }
 
     // 2. Fallback para cuentas aún sin snapshots de Monid: priorizar reels_rastreados reales sobre publicaciones en 0
@@ -1027,10 +991,21 @@ export function ScraperMonitor() {
             })}
           </div>
         ) : (
-          <div className="flex flex-col items-center justify-center py-8 gap-2 text-center rounded-xl border border-dashed border-[var(--border)]">
+          <div className="flex flex-col items-center justify-center py-8 gap-2 text-center rounded-xl border border-dashed border-[var(--border)] px-4">
             <Film size={24} className="text-[var(--text-muted)] opacity-40" />
             <p className="text-xs text-[var(--text-muted)]">
-              No hay publicaciones registradas para <b className="text-white">@{selectedAccount?.username}</b>.
+              {(selectedAccount?.plataforma || '').toLowerCase() === 'tiktok' ? (
+                <>
+                  Aún no hay una extracción real de TikTok guardada en caché para{' '}
+                  <b className="text-white">@{selectedAccount?.username}</b>. Pulsa{' '}
+                  <b className="text-orange-300">«Re-escanear perfil en vivo»</b> para traer los reels de TikTok y guardarlos en SQL (no se harán peticiones automáticas al abrir la página).
+                </>
+              ) : (
+                <>
+                  No hay publicaciones registradas para{' '}
+                  <b className="text-white">@{selectedAccount?.username}</b>.
+                </>
+              )}
             </p>
           </div>
         )}
