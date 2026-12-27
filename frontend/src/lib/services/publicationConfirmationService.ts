@@ -184,13 +184,14 @@ export function parseMetricsFromHtml(html: string, url: string): ParsedPostMetri
       }
     }
 
-    // 2. Fallback por expresiones regulares (soporta tanto números como strings en statsV2 e hidratación de embed)
-    if (!metrics.vistas) {
+    // 2. Fallback por expresiones regulares solo dentro de `targetChunk` cuando no existe itemStruct de otro video
+    const requestedTikTokId = extractTikTokVideoId(url);
+    const chunkMatchesRequested =
+      !requestedTikTokId || targetChunk.includes(requestedTikTokId);
+    if (!metrics.vistas && chunkMatchesRequested) {
       const playMatch =
         targetChunk.match(/"playCount"\s*:\s*"?(\d+)"?/i) ||
-        html.match(/"playCount"\s*:\s*"?(\d+)"?/i) ||
-        html.match(/playCount&quot;\s*:\s*&quot;?(\d+)/i) ||
-        html.match(/"viewCount"\s*:\s*"?(\d+)"?/i);
+        html.match(/playCount&quot;\s*:\s*&quot;?(\d+)/i);
       if (playMatch) metrics.vistas = parseInt(playMatch[1], 10);
     }
     if (!metrics.likes) {
@@ -272,14 +273,27 @@ export function parseMetricsFromHtml(html: string, url: string): ParsedPostMetri
       metrics.vistas = parseInt(ogViewMatch[1], 10);
     }
 
-    // Buscar en JSON embebido / contextJSON de Instagram (video_view_count, play_count, video_play_count)
-    const viewMatches = [
-      ...unescapedHtml.matchAll(/"(?:video_view_count|play_count|video_play_count|view_count)"\s*:\s*(\d+)/gi),
-    ];
-    for (const m of viewMatches) {
-      const val = parseInt(m[1], 10);
-      if (!isNaN(val) && val > metrics.vistas) {
-        metrics.vistas = val;
+    // Buscar en JSON embebido / contextJSON de Instagram ACOTADO AL SHORTCODE EXACTO del reel.
+    // NUNCA iterar `matchAll` tomando el máximo de todo el HTML, porque Instagram embebe reels
+    // recomendados/virales de terceros (ej. 169.2M vistas) y contaminaría nuestras métricas.
+    if (!metrics.vistas) {
+      const targetShortcode = extractInstagramShortcode(url);
+      if (targetShortcode) {
+        const scIdx = unescapedHtml.indexOf(`"${targetShortcode}"`);
+        if (scIdx !== -1) {
+          const start = Math.max(0, scIdx - 400);
+          const end = Math.min(unescapedHtml.length, scIdx + 2200);
+          const scopedChunk = unescapedHtml.slice(start, end);
+          const scopedViewMatch = scopedChunk.match(
+            /"(?:video_view_count|play_count|video_play_count|view_count)"\s*:\s*(\d+)/i
+          );
+          if (scopedViewMatch) {
+            const val = parseInt(scopedViewMatch[1], 10);
+            if (!isNaN(val) && val > 0) {
+              metrics.vistas = val;
+            }
+          }
+        }
       }
     }
 
@@ -340,10 +354,10 @@ export function parseMetricsFromHtml(html: string, url: string): ParsedPostMetri
     }
   }
 
-  // Fallback general: buscar reproducciones en el chunk inicial
-  if (!metrics.vistas) {
+  // Fallback general: buscar reproducciones en el <head> con límite de palabra estricto
+  if (!metrics.vistas && !isTiktok && !isInstagram) {
     const textMatch = headChunk.match(
-      /([\d,]+(?:\.\d+)?\s*[kKmM]?)\s*(?:reproducciones|vistas|views|plays|visualizaciones)/i
+      /([\d,]+(?:\.\d+)?\s*(?:[kKmM]|mil)?)\s+(?:reproducciones|vistas|views|plays|visualizaciones)\b/i
     );
     if (textMatch) metrics.vistas = parseNumberWithSuffix(textMatch[1]);
   }
