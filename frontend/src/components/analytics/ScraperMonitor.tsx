@@ -842,7 +842,7 @@ export function ScraperMonitor() {
               Últimos {MAX_MONITOR_REELS} Reels de @{selectedAccount?.username}
             </h4>
             <span className="text-[10px] text-zinc-400 font-mono">
-              (Mostrando {displayReels.length}/{MAX_MONITOR_REELS} en pantalla · {MONID_VIDEOS_PER_CALL} sincronizados en 1 llamada · {profileData?.videoCount || 0} en perfil)
+              (Mostrando {displayReels.length}/{MAX_MONITOR_REELS} más recientes · análisis sobre últimos 20 videos · {profileData?.videoCount || 0} en perfil)
             </span>
           </div>
           <span className="text-[10px] text-orange-400">

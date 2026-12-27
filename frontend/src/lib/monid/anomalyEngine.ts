@@ -1,7 +1,6 @@
 // src/lib/monid/anomalyEngine.ts
 import {
-  MAX_MONITOR_REELS,
-  MONID_VIDEOS_PER_CALL,
+  ANALYSIS_COHORT_SIZE,
   type AgeWindow,
   type VelocitySignalItem,
   type VideoAnomalyRecord,
@@ -109,7 +108,7 @@ export function buildVelocityAndTractionSignals(params: {
   now?: Date;
 }): VelocitySignalItem[] {
   const now = params.now || new Date();
-  const active = params.recentVideos.slice(0, MAX_MONITOR_REELS);
+  const active = params.recentVideos.slice(0, ANALYSIS_COHORT_SIZE);
   const all = params.cohortSnapshots.length > 0 ? params.cohortSnapshots : active;
 
   const viewsP = computeCohortPercentiles(all.map((v) => v.views));
@@ -215,7 +214,7 @@ export function evaluateAccountAnomalies(params: {
   const threshold = Math.max(0.1, params.thresholdRatio ?? 0.4);
   const cycleDate = params.cycleDate || now.toISOString().slice(0, 10);
 
-  const activeBatch = params.recentVideos.slice(0, MONID_VIDEOS_PER_CALL);
+  const activeBatch = params.recentVideos.slice(0, ANALYSIS_COHORT_SIZE);
 
   const byId = new Map<string, VideoSnapshotRecord>();
   for (const s of [...params.historicalSnapshots, ...activeBatch]) {

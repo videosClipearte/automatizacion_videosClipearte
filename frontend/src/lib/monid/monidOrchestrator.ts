@@ -12,6 +12,7 @@ import {
   type IMonidStorageAdapter,
 } from './monidQuotaStore';
 import {
+  ANALYSIS_COHORT_SIZE,
   MAX_MONITOR_REELS,
   MONID_VIDEOS_PER_CALL,
   type MonidQuotaSnapshot,
@@ -113,10 +114,15 @@ async function syncMonidVideosToCoreTables(params: {
     if (matchedPub) {
       matchedPubByTikTokId.set(vid.tiktokVideoId, matchedPub.id);
       const prevMetric = metricByPubId.get(matchedPub.id);
-      const safeViews = applyMonotonicViewsUpdate(
-        Math.max(Number(matchedPub.vistas_obtenidas) || 0, Number(prevMetric?.vistas) || 0),
-        vid.views
+      const prevRawViews = Math.max(
+        Number(matchedPub.vistas_obtenidas) || 0,
+        Number(prevMetric?.vistas) || 0
       );
+      // Autosanación: si la BD tenía el falso pico contaminado de Instagram (169200000), sobrescribir con el dato real de Monid
+      const isPoisonedValue = prevRawViews === 169200000 && vid.views > 0 && vid.views !== 169200000;
+      const safeViews = isPoisonedValue
+        ? vid.views
+        : applyMonotonicViewsUpdate(prevRawViews, vid.views);
       const safeLikes = applyMonotonicViewsUpdate(Number(prevMetric?.likes) || 0, vid.likes);
       const safeComments = applyMonotonicViewsUpdate(
         Number(prevMetric?.comentarios) || 0,
@@ -170,10 +176,11 @@ async function syncMonidVideosToCoreTables(params: {
       (t: any) =>
         extractTikTokVideoId(t.url || '') === vid.tiktokVideoId || t.url === vid.postUrl
     );
-    const trackedViews = applyMonotonicViewsUpdate(
-      Number(existingTracked?.vistas) || 0,
-      vid.views
-    );
+    const prevTrackedViews = Number(existingTracked?.vistas) || 0;
+    const isPoisonedTracked = prevTrackedViews === 169200000 && vid.views > 0 && vid.views !== 169200000;
+    const trackedViews = isPoisonedTracked
+      ? vid.views
+      : applyMonotonicViewsUpdate(prevTrackedViews, vid.views);
 
     if (vid.postUrl) {
       await db.from('reels_rastreados').upsert(
@@ -327,9 +334,9 @@ export async function runAccountGrowthCycle(params: {
     const fetchedVideos = await client.fetchTikTokAccountVideos(
       cleanHandle,
       'DAILY_INGEST',
-      MONID_VIDEOS_PER_CALL
+      ANALYSIS_COHORT_SIZE
     );
-    batch20Videos = fetchedVideos.slice(0, MONID_VIDEOS_PER_CALL);
+    batch20Videos = fetchedVideos.slice(0, ANALYSIS_COHORT_SIZE);
     gotFreshVideos = batch20Videos.length > 0;
   } catch (vidErr: any) {
     if (vidErr?.code === 'RATE_LIMITED') {
@@ -435,12 +442,34 @@ export async function runAccountGrowthCycle(params: {
     throw err;
   }
 
-  // Etapa 2: Filtro estadístico de anomalías (0 llamadas extra)
+  // Etapa 2: Filtro estadístico de anomalías sobre cohorte real de hasta 20 últimos videos (0 llamadas extra)
+  // Unimos los videos frescos recibidos + historial en BD (deduplicados y ordenados por publishedAt descendente)
+  const cohortById = new Map<string, VideoSnapshotRecord>();
+  for (const s of [...historicalSnapshots, ...recentSnapshots]) {
+    const prev = cohortById.get(s.tiktokVideoId);
+    if (!prev) {
+      cohortById.set(s.tiktokVideoId, s);
+    } else {
+      const poisoned = prev.views === 169200000 && s.views > 0 && s.views !== 169200000;
+      cohortById.set(s.tiktokVideoId, {
+        ...s,
+        views: poisoned ? s.views : applyMonotonicViewsUpdate(prev.views, s.views),
+      });
+    }
+  }
+  const analysisCohort20 = Array.from(cohortById.values())
+    .sort((a, b) => {
+      const ta = a.publishedAt ? new Date(a.publishedAt).getTime() : 0;
+      const tb = b.publishedAt ? new Date(b.publishedAt).getTime() : 0;
+      return tb - ta;
+    })
+    .slice(0, ANALYSIS_COHORT_SIZE);
+
   const anomalyEval = evaluateAccountAnomalies({
     cuentaId: params.cuentaId,
-    recentVideos: recentSnapshots,
-    historicalSnapshots,
-    windowN: monidConfig.anomalyWindowN,
+    recentVideos: analysisCohort20,
+    historicalSnapshots: analysisCohort20,
+    windowN: Math.max(monidConfig.anomalyWindowN, ANALYSIS_COHORT_SIZE),
     thresholdRatio: monidConfig.anomalyThresholdPct,
     now,
     cycleDate: utcDay,
@@ -574,8 +603,8 @@ export async function runAccountGrowthCycle(params: {
 
     const aiRes = await runGrowthAiAudit({
       accountHandle: cleanHandle,
-      recentVideos: recentSnapshots,
-      historicalSnapshots,
+      recentVideos: analysisCohort20,
+      historicalSnapshots: analysisCohort20,
       anomalies: anomalyEval.anomalies,
       bestEvidence,
       worstEvidence,
@@ -609,7 +638,7 @@ export async function runAccountGrowthCycle(params: {
     cuentaId: params.cuentaId,
     handle: cleanHandle,
     profile: profileSummary,
-    recent5Reels: recentSnapshots.slice(0, MAX_MONITOR_REELS),
+    recent5Reels: analysisCohort20.slice(0, MAX_MONITOR_REELS),
     anomalies: anomalyEval.anomalies,
     auditReport,
     updatedPublications,

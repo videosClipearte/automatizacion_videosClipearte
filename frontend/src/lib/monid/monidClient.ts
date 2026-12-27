@@ -473,7 +473,9 @@ export class MonidClient {
   }
 
   /**
-   * Obtiene hasta `MONID_VIDEOS_PER_CALL` (10, tope real de Monid) reels recientes juntos en 1 sola llamada gratuita ($0.00).
+   * Obtiene hasta `limit` reels recientes de la cuenta (Monid exige `limit <= 10` por llamada).
+   * Si se solicita más de 10 (ej. 20) y Monid devuelve `cursor`/`nextCursor`, pagina automáticamente
+   * con una pausa de 350ms para traer los últimos 20 videos reales ordenados del más nuevo al más viejo.
    */
   public async fetchTikTokAccountVideos(
     handle: string,
@@ -481,30 +483,77 @@ export class MonidClient {
     limit = MONID_VIDEOS_PER_CALL
   ): Promise<NormalizedTikTokVideo[]> {
     const cleanHandle = handle.replace(/^@/, '').trim();
-    const safeLimit = Math.max(1, Math.min(MONID_VIDEOS_PER_CALL, limit));
+    const targetTotal = Math.max(1, Math.min(20, limit));
+    const pageLimit = Math.min(MONID_VIDEOS_PER_CALL, targetTotal);
 
-    const res = await this.run<any>({
+    const extractItems = (data: any): any[] =>
+      Array.isArray(data)
+        ? data
+        : Array.isArray(data?.videos)
+        ? data.videos
+        : Array.isArray(data?.items)
+        ? data.items
+        : Array.isArray(data?.itemList)
+        ? data.itemList
+        : [];
+
+    const extractCursor = (data: any): string | number | null => {
+      const c =
+        data?.nextCursor ??
+        data?.next_cursor ??
+        data?.cursor ??
+        data?.maxCursor ??
+        data?.max_cursor ??
+        null;
+      if (c === null || c === undefined || c === '' || c === 0 || c === '0') return null;
+      return c;
+    };
+
+    const page1 = await this.run<any>({
       endpoint: '/free/tiktok/videos',
       provider: 'sft',
-      params: { handle: cleanHandle, limit: safeLimit },
+      params: { handle: cleanHandle, limit: pageLimit },
       runContext,
       dedupKey: `videos:${cleanHandle.toLowerCase()}`,
     });
 
-    const rawList: any[] = Array.isArray(res.data)
-      ? res.data
-      : Array.isArray(res.data?.videos)
-      ? res.data.videos
-      : Array.isArray(res.data?.items)
-      ? res.data.items
-      : Array.isArray(res.data?.itemList)
-      ? res.data.itemList
-      : [];
-
-    return rawList
-      .slice(0, safeLimit)
+    const collected: NormalizedTikTokVideo[] = extractItems(page1.data)
       .map((item) => this.normalizeVideoItem(item, cleanHandle))
       .filter((v) => Boolean(v.tiktokVideoId));
+
+    // Si se pidieron >10 (ej. 20) y hay cursor de paginación, traer página 2 respetando RATE_LIMITED
+    const cursor = extractCursor(page1.data);
+    if (targetTotal > pageLimit && collected.length < targetTotal && cursor !== null && !this.config.dryRun) {
+      try {
+        await this.sleepFn(350);
+        const page2 = await this.run<any>({
+          endpoint: '/free/tiktok/videos',
+          provider: 'sft',
+          params: { handle: cleanHandle, limit: Math.min(MONID_VIDEOS_PER_CALL, targetTotal - collected.length), cursor },
+          runContext,
+          dedupKey: `videos:${cleanHandle.toLowerCase()}:p2`,
+        });
+        const seen = new Set(collected.map((v) => v.tiktokVideoId));
+        for (const item of extractItems(page2.data)) {
+          const norm = this.normalizeVideoItem(item, cleanHandle);
+          if (norm.tiktokVideoId && !seen.has(norm.tiktokVideoId)) {
+            seen.add(norm.tiktokVideoId);
+            collected.push(norm);
+          }
+        }
+      } catch {
+        // Si el endpoint no soporta `cursor` o entra en RATE_LIMITED, conservar página 1 limpia
+      }
+    }
+
+    // Ordenar estrictamente del más reciente al más antiguo por fecha real de publicación
+    return collected
+      .sort((a, b) => {
+        const ta = a.publishedAt ? new Date(a.publishedAt).getTime() : 0;
+        const tb = b.publishedAt ? new Date(b.publishedAt).getTime() : 0;
+        return tb - ta;
+      })
+      .slice(0, targetTotal);
   }
 
   public async fetchSingleTikTokVideo(

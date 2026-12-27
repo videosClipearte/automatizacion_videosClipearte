@@ -4,6 +4,9 @@ import { z } from 'zod';
 // Cantidad máxima de reels permitida por Monid en 1 SOLA llamada gratuita a `/free/tiktok/videos` (limit <= 10)
 export const MONID_VIDEOS_PER_CALL = 10;
 
+// Cantidad objetivo de últimos videos de la cuenta que analiza el motor estadístico e IA (2 páginas × 10 + historial BD)
+export const ANALYSIS_COHORT_SIZE = 20;
+
 // Máximo estricto de tarjetas de reels mostradas en la vista de Monitor del Scraper para no saturar la UI
 export const MAX_MONITOR_REELS = 5;
 
