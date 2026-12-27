@@ -629,12 +629,24 @@ export class MonidClient {
       if (!isNaN(d.getTime())) publishedAt = d.toISOString();
     }
 
-    const postUrl = String(
+    const rawUrl = String(
       item?.url ||
+        item?.video_url ||
         item?.share_url ||
         item?.webVideoUrl ||
-        (id ? `https://www.tiktok.com/@${author}/video/${id}` : '')
-    );
+        item?.permalink ||
+        item?.link ||
+        ''
+    ).trim();
+
+    const cleanAuthor = author.trim();
+    const isValidNumericId = /^\d{15,22}$/.test(id);
+    const postUrl =
+      rawUrl && /^https?:\/\//i.test(rawUrl)
+        ? rawUrl
+        : isValidNumericId && cleanAuthor
+        ? `https://www.tiktok.com/@${cleanAuthor}/video/${id}`
+        : '';
 
     return {
       tiktokVideoId: id,

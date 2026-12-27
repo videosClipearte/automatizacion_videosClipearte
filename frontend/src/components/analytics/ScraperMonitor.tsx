@@ -854,8 +854,14 @@ export function ScraperMonitor() {
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
             {displayReels.map((reel) => {
               const isEditingThis = editingReelId === reel.id;
-              const hasDirectUrl =
-                reel.origen === 'scraped_live' || reel.origen === 'registrado_con_url';
+              const isSimulatedReel = monidIsDryRun && reel.origen === 'scraped_live';
+              const isDirectVideoUrl =
+                !isSimulatedReel &&
+                /^https?:\/\//i.test(reel.postUrl || '') &&
+                /\/(?:video|v|reel|reels|shorts|p)\//i.test(reel.postUrl || '');
+              const hasDirectUrl = isDirectVideoUrl;
+              const hasProfileFallbackUrl =
+                !isSimulatedReel && /^https?:\/\//i.test(reel.postUrl || '');
 
               return (
                 <div
@@ -872,6 +878,10 @@ export function ScraperMonitor() {
                         {hasDirectUrl ? (
                           <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-orange-500/15 border border-orange-500/30 text-orange-400 flex items-center gap-1">
                             <CheckCircle2 size={10} /> Link Verificado
+                          </span>
+                        ) : isSimulatedReel ? (
+                          <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-zinc-500/15 border border-zinc-500/30 text-zinc-300">
+                            Simulación Dry Run
                           </span>
                         ) : (
                           <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-500/15 border border-amber-500/30 text-amber-400">
@@ -947,18 +957,44 @@ export function ScraperMonitor() {
                       </div>
                     </div>
 
-                    {/* Enlace verificado que SÍ abre la publicación */}
+                    {/* Enlace verificado que SÍ abre la publicación (o aviso honesto en Dry Run) */}
                     <div className="pt-0.5">
-                      <a
-                        href={reel.postUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-orange-500/15 hover:bg-orange-500/25 border border-orange-500/30 text-orange-300 text-xs font-semibold transition-all hover:text-white"
-                      >
-                        <Globe size={11} />
-                        <span>Abrir Reel en {selectedAccount?.plataforma?.toUpperCase()}</span>
-                        <ExternalLink size={10} />
-                      </a>
+                      {hasDirectUrl ? (
+                        <a
+                          href={reel.postUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-orange-500/15 hover:bg-orange-500/25 border border-orange-500/30 text-orange-300 text-xs font-semibold transition-all hover:text-white"
+                        >
+                          <Globe size={11} />
+                          <span>Abrir Reel en {selectedAccount?.plataforma?.toUpperCase()}</span>
+                          <ExternalLink size={10} />
+                        </a>
+                      ) : isSimulatedReel ? (
+                        <span
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-zinc-500/10 border border-zinc-500/25 text-zinc-400 text-[11px] font-medium"
+                          title="Configura Monid API Key en Ajustes → Integraciones y desactiva Dry Run para obtener enlaces reales."
+                        >
+                          <AlertCircle size={11} />
+                          <span>Enlace simulado (Dry Run — falta Monid API Key)</span>
+                        </span>
+                      ) : hasProfileFallbackUrl ? (
+                        <a
+                          href={reel.postUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-white/5 hover:bg-white/10 border border-white/15 text-zinc-300 text-xs font-medium transition-all hover:text-white"
+                        >
+                          <Globe size={11} />
+                          <span>Abrir perfil en {selectedAccount?.plataforma?.toUpperCase()}</span>
+                          <ExternalLink size={10} />
+                        </a>
+                      ) : (
+                        <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-500/10 border border-amber-500/25 text-amber-300 text-[11px]">
+                          <AlertCircle size={11} />
+                          <span>Sin URL del video</span>
+                        </span>
+                      )}
                     </div>
 
                     {/* Copy / Descripción */}
