@@ -528,17 +528,80 @@ export function buildDeterministicFallbackAudit(
     });
   }
 
-  const bestHook =
+  const bestHookRaw =
     input.bestEvidence?.transcriptSegments
       ?.filter((s) => s.startMs < 3500)
       .map((s) => s.text)
-      .join(' ') || best?.caption?.slice(0, 90) || 'Sin transcripción en 0-3s';
-
-  const worstHook =
+      .join(' ')
+      .trim() || '';
+  const worstHookRaw =
     input.worstEvidence?.transcriptSegments
       ?.filter((s) => s.startMs < 3500)
       .map((s) => s.text)
-      .join(' ') || worst?.caption?.slice(0, 90) || 'Sin transcripción en 0-3s';
+      .join(' ')
+      .trim() || '';
+
+  const bestCaptionOpening =
+    best?.caption?.replace(/#[\p{L}\p{N}_]+/gu, '').trim().slice(0, 90) ||
+    (best ? `Clip ${best.tiktokVideoId.slice(-6)} (${best.durationSec || 24}s)` : 'N/A');
+  const worstCaptionOpening =
+    worst?.caption?.replace(/#[\p{L}\p{N}_]+/gu, '').trim().slice(0, 90) ||
+    (worst ? `Clip ${worst.tiktokVideoId.slice(-6)} (${worst.durationSec || 24}s)` : 'N/A');
+
+  const bestSig = best
+    ? facts.velocitySignals.find((s) => s.tiktok_video_id === best.tiktokVideoId)
+    : undefined;
+  const worstSig = worst
+    ? facts.velocitySignals.find((s) => s.tiktok_video_id === worst.tiktokVideoId)
+    : undefined;
+
+  const extractTags = (text?: string) =>
+    Array.from(new Set((text || '').match(/#[\p{L}\p{N}_]+/gu) || [])).map((t) =>
+      t.toLowerCase()
+    );
+  const bestTags = extractTags(best?.caption);
+  const worstTags = extractTags(worst?.caption);
+  const winningOnlyTags = bestTags.filter((t) => !worstTags.includes(t)).slice(0, 4);
+
+  const velList = facts.velocitySignals.map((s) => s.views_per_hour);
+  const medVel = velList.length > 0 ? computeMedian(velList) : 0;
+  const topVel = bestSig?.views_per_hour ?? (velList.length > 0 ? Math.max(...velList) : 0);
+  const lowVel = worstSig?.views_per_hour ?? (velList.length > 0 ? Math.min(...velList) : 0);
+  const velMultiple = medVel > 0 ? (topVel / medVel).toFixed(1) : '1.0';
+
+  const engagementBenchmarkNote =
+    facts.medianEngagementPct >= 6
+      ? `Engagement mediano sólido (${facts.medianEngagementPct}% ≥ 6% referencia TikTok).`
+      : facts.medianEngagementPct >= 4
+      ? `Engagement mediano aceptable (${facts.medianEngagementPct}% dentro de 4–6%).`
+      : `Engagement mediano bajo (${facts.medianEngagementPct}% vs. 4–8% sano en TikTok): la audiencia no está reaccionando ni compartiendo lo suficiente.`;
+
+  const hookDiagnosisText =
+    bestHookRaw || worstHookRaw
+      ? `Contraste 0-3s (audio): outlier abre con "${bestHookRaw || bestCaptionOpening}" (${best?.durationSec || 0}s, ${topVel} v/h) frente al extremo bajo con "${worstHookRaw || worstCaptionOpening}" (${worst?.durationSec || 0}s, ${lowVel} v/h).`
+      : `Sin pista de voz transcrita — contraste real por promesa visual/copy y ritmo: el ganador "${bestCaptionOpening}" (${best?.durationSec || 0}s · ${topVel} v/h · ${bestSig?.engagement_rate_pct ?? 0}% eng) superó al extremo bajo "${worstCaptionOpening}" (${worst?.durationSec || 0}s · ${lowVel} v/h · ${worstSig?.engagement_rate_pct ?? 0}% eng).${
+          best && worst && best.durationSec > 0 && worst.durationSec > 0 && best.durationSec !== worst.durationSec
+            ? ` Diferencia de duración: ${best.durationSec}s vs ${worst.durationSec}s.`
+            : ''
+        }`;
+
+  const nicheDiagnosisEnhanced =
+    facts.nicheDemandSignal.demand_verdict !== 'unverified'
+      ? `${facts.nicheDemandSignal.diagnosis} ${engagementBenchmarkNote}`
+      : `${engagementBenchmarkNote} Ratios medianos reales — Share/View: ${facts.medianSharePerViewPct}% · Comment/View: ${facts.medianCommentPerViewPct}%.${
+          winningOnlyTags.length > 0
+            ? ` Hashtags presentes solo en el outlier superior: ${winningOnlyTags.join(', ')}.`
+            : ' Todos los videos comparten los mismos hashtags: variar 2–3 hashtags de nicho ayuda a medir qué ángulo empuja más tráfico.'
+        }`;
+
+  const velocityNoteEnhanced = `Ritmo en ventana ${facts.dominantAgeWindow} — Mejor: ${topVel} vistas/h (${velMultiple}× vs mediana) · Mediana P50: ${medVel} vistas/h · Peor: ${lowVel} vistas/h. ${
+    facts.velocitySignals.filter((s) => s.status === 'repackage_candidate').length
+  } candidato(s) a re-empaque y ${
+    facts.velocitySignals.filter((s) => s.status === 'outlier_winner').length
+  } outlier(s) ganador(es).`;
+
+  const bestHook = bestHookRaw || bestCaptionOpening;
+  const worstHook = worstHookRaw || worstCaptionOpening;
 
   const repackageCount = facts.velocitySignals.filter(
     (s) => s.status === 'repackage_candidate'
@@ -579,9 +642,17 @@ export function buildDeterministicFallbackAudit(
           high_p75: p.p75,
           stretch_p90: p.p90,
           horizon_window: '72h',
-          velocity_note: `Velocidad evaluada sobre ventana dominante ${facts.dominantAgeWindow}; ${repackageCount} clip(s) muestran tracción relativa alta con bajo alcance (candidatos a re-empaque).`,
+          velocity_note: velocityNoteEnhanced,
         },
-        niche_search_signal: facts.nicheDemandSignal,
+        niche_search_signal:
+          facts.nicheDemandSignal.demand_verdict !== 'unverified'
+            ? facts.nicheDemandSignal
+            : {
+                query_used: winningOnlyTags[0] || input.accountHandle,
+                demand_verdict: 'unverified',
+                reference_median_views: 0,
+                diagnosis: nicheDiagnosisEnhanced,
+              },
         posting_cadence_audit: facts.cadenceAudit,
       },
       velocity_signals: facts.velocitySignals,
@@ -608,11 +679,8 @@ export function buildDeterministicFallbackAudit(
         packaging_and_safe_zone: facts.hasPackagingFrictionInComments
           ? 'Señal de fricción visual en comentarios: texto inferior/lateral pisado por la interfaz de TikTok.'
           : 'Sin quejas explícitas de recorte en comentarios; verificar margen inferior (≥220px) y contraste de subtítulos antes de subir.',
-        hook_and_script: `Contraste 0-3s: outlier abre con "${bestHook.slice(
-          0,
-          100
-        )}" frente al extremo bajo con "${worstHook.slice(0, 100)}".`,
-        conversation_and_audience: `${facts.nicheDemandSignal.diagnosis} Engagement mediano observado: ${facts.medianEngagementPct}%.`,
+        hook_and_script: hookDiagnosisText,
+        conversation_and_audience: nicheDiagnosisEnhanced,
       },
       hypotheses: [
         {

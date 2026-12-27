@@ -509,11 +509,24 @@ export async function runAccountGrowthCycle(params: {
           .join(' ') || cleanHandle;
 
     const searchDedupKey = `audit_search:${derivedTopicQuery.toLowerCase()}`;
+    const searchCacheKey = `__search__:${derivedTopicQuery.toLowerCase()}`;
     const alreadySearchedToday = await storage.hasDedupHit(searchDedupKey, now);
 
     let bestEvidence: VideoDeepEvidence | null = null;
     let worstEvidence: VideoDeepEvidence | null = null;
     let searchResults: NormalizedTikTokVideo[] = [];
+
+    // Recuperar búsqueda de nicho cacheada del día (para nunca devolver [] en la 2da corrida del mismo día)
+    const cachedSearch = await storage.getVideoIntelCache(searchCacheKey, now);
+    if (cachedSearch && Array.isArray(cachedSearch.topComments) && cachedSearch.topComments.length > 0) {
+      searchResults = cachedSearch.topComments.map((item) => {
+        try {
+          return JSON.parse(item.text) as NormalizedTikTokVideo;
+        } catch {
+          return null;
+        }
+      }).filter((x): x is NormalizedTikTokVideo => Boolean(x && x.views >= 0));
+    }
 
     // Ejecutar Etapa 3 de forma SECUENCIAL con pausa corta para evitar disparar RATE_LIMITED por ráfaga
     if (!rateLimitNotice) {
@@ -541,7 +554,7 @@ export async function runAccountGrowthCycle(params: {
         ).catch(() => null);
       }
 
-      if (!alreadySearchedToday) {
+      if (searchResults.length === 0 && !alreadySearchedToday) {
         await pauseMs(350);
         searchResults = await client
           .run<any>({
@@ -572,6 +585,23 @@ export async function runAccountGrowthCycle(params: {
             }));
           })
           .catch(() => []);
+
+        if (searchResults.length > 0 && !effectiveDryRun) {
+          await storage.saveVideoIntelCache({
+            tiktokVideoId: searchCacheKey,
+            cuentaId: params.cuentaId,
+            transcriptSegments: [],
+            topComments: searchResults.map((sr, idx) => ({
+              id: sr.tiktokVideoId || `sr_${idx}`,
+              author: 'search_cache',
+              text: JSON.stringify(sr),
+              likes: sr.views,
+            })),
+            transcriptFetchedAt: now.toISOString(),
+            commentsFetchedAt: now.toISOString(),
+            expiresAt: new Date(now.getTime() + 86_400_000).toISOString(),
+          });
+        }
       }
     } else {
       // Si Monid está en RATE_LIMITED, usar cualquier evidencia ya cacheada en BD sin gastar llamadas
