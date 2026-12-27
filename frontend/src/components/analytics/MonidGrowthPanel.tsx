@@ -123,15 +123,16 @@ export function MonidGrowthPanel({
       if (res.ok && data.success) {
         setQuota(data.quota || null);
         setAudit(data.auditReport || null);
+        setActiveTab('diagnosis');
+        const analyzedCount =
+          data.auditReport?.cohort_stats?.sample_size ?? data.recent5Reels?.length ?? 0;
         setFeedback({
           ok: true,
           msg: data.rateLimitNotice
-            ? `⚠️ ${data.rateLimitNotice} — Diagnóstico y pronóstico P25–P75 generados con los datos guardados en BD.`
+            ? `⚠️ ${data.rateLimitNotice} — Diagnóstico y pronóstico P25–P75 generados con ${analyzedCount} video(s) guardados en BD.`
             : data.fromDryRun
-            ? `Simulación Dry Run ($0.00): pronóstico P25–P75, señales de velocidad y plan de lote generados.`
-            : `Pronóstico P25–P75 y plan de lote completados ($0.00 vía Monid Free Social API): ${
-                data.recent5Reels?.length || 0
-              } reels auditados.`,
+            ? `Simulación Dry Run ($0.00): pronóstico P25–P75 y plan de lote generados (${analyzedCount} videos analizados).`
+            : `Pronóstico P25–P75 y plan de lote completados ($0.00 vía Monid Free Social API): ${analyzedCount} videos analizados.`,
         });
         onAfterCycle?.();
       } else {
