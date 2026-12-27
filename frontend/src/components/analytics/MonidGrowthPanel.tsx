@@ -3,7 +3,7 @@
 // Módulo de Estimación de Vistas (en rango de percentiles P25–P50–P75–P90) y Optimización de Lotes (IA).
 // Se renderiza directamente DENTRO de Monitor del Scraper, justo debajo de los 5 reels.
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import {
   Sparkles,
   ShieldCheck,
@@ -68,15 +68,19 @@ export function MonidGrowthPanel({
 
   const cuentaId = account?.id || '';
   const isTikTok = (account?.plataforma || '').toLowerCase() === 'tiktok';
+  const activeCuentaIdRef = useRef(cuentaId);
+  activeCuentaIdRef.current = cuentaId;
 
   const loadSummaryFromDb = useCallback(async () => {
     if (!cuentaId) return;
+    const requestedId = cuentaId;
     setLoadingSummary(true);
     try {
       const res = await fetch(
-        `/api/analytics/monid/summary?cuenta_id=${encodeURIComponent(cuentaId)}`
+        `/api/analytics/monid/summary?cuenta_id=${encodeURIComponent(requestedId)}`
       );
       const data = await res.json();
+      if (activeCuentaIdRef.current !== requestedId) return;
       if (res.ok && data.success) {
         setQuota(data.quota || null);
         setAudit(data.latestAudit || null);
@@ -87,7 +91,9 @@ export function MonidGrowthPanel({
     } catch {
       // Silenciar carga inicial
     } finally {
-      setLoadingSummary(false);
+      if (activeCuentaIdRef.current === requestedId) {
+        setLoadingSummary(false);
+      }
     }
   }, [cuentaId]);
 

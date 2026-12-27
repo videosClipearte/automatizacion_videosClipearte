@@ -258,19 +258,27 @@ export function ScraperMonitor() {
   const selectedAccId = selectedAccount?.id;
 
   // Cargar reels rastreados y snapshots reales de Monid desde BD (0 llamadas extra a la API)
+  // Incluye bandera `cancelled` para evitar que una respuesta lenta de otra cuenta sobrescriba la actual.
   useEffect(() => {
     if (!selectedAccId) return;
+    let cancelled = false;
     setMonidLiveReels([]);
     setMonidIsDryRun(false);
+    setProfileData(null);
+    setReelFeedback(null);
+    setTrackedReels([]);
 
     fetch(`/api/reels-rastreados?cuenta_id=${selectedAccId}`)
       .then((r) => r.json())
-      .then((d) => setTrackedReels(d.reels || []))
+      .then((d) => {
+        if (!cancelled) setTrackedReels(d.reels || []);
+      })
       .catch(() => {});
 
     fetch(`/api/analytics/monid/summary?cuenta_id=${encodeURIComponent(selectedAccId)}`)
       .then((r) => r.json())
       .then((s) => {
+        if (cancelled) return;
         if (s?.success && Array.isArray(s.recent5Reels) && s.recent5Reels.length > 0) {
           setMonidIsDryRun(Boolean(s.dryRunConfigured && !s.hasMonidKey));
           setMonidLiveReels(
@@ -315,15 +323,22 @@ export function ScraperMonitor() {
     })
       .then((r) => r.json())
       .then((syncData) => {
+        if (cancelled) return;
         if (syncData?.updated > 0) {
           refreshData();
           fetch(`/api/reels-rastreados?cuenta_id=${selectedAccId}`)
             .then((r) => r.json())
-            .then((d) => setTrackedReels(d.reels || []))
+            .then((d) => {
+              if (!cancelled) setTrackedReels(d.reels || []);
+            })
             .catch(() => {});
         }
       })
       .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
   }, [selectedAccId, refreshData]);
 
   // Refrescar automáticamente cada 5 minutos (300,000 ms) en segundo plano respetando el enfriamiento anti-penalización
@@ -455,7 +470,7 @@ export function ScraperMonitor() {
       } else {
         setReelFeedback({
           success: false,
-          msg: `Aviso: No se pudieron extraer datos del reel (HTTP ${data.httpStatus || 404}). Asegúrate de que el enlace sea público.`,
+          msg: data?.error || `No se pudieron extraer datos del reel (HTTP ${data?.httpStatus || res.status}). Verifica que el enlace sea público.`,
         });
       }
     } catch (err: any) {
@@ -469,31 +484,58 @@ export function ScraperMonitor() {
   };
 
 
-  // Guardar vistas manualmente
-  const handleSaveViews = async (videoId: string) => {
+  // Guardar vistas manualmente (funciona tanto para publicaciones del calendario como para reels de Monid o reels_rastreados)
+  const handleSaveViews = async (reel: ScrapedReelItem) => {
     const num = parseInt(editViewsInput, 10);
     if (isNaN(num) || num < 0) return;
 
+    const videoId = reel.id;
     setSavingViewsId(videoId);
     try {
       const db = getSupabase();
-      await db.from('publicaciones').update({ vistas_obtenidas: num }).eq('id', videoId);
-      await updateVideo(videoId, { vistas_obtenidas: num });
+      const nowIso = new Date().toISOString();
 
-      // También actualizar en reels_rastreados si está vinculado
-      await db
-        .from('reels_rastreados')
-        .update({ vistas: num, fecha_actualizacion: new Date().toISOString() })
-        .eq('publicacion_id', videoId);
+      // 1. Actualizar inmediatamente en el estado local de Monid para que se refleje al instante
+      setMonidLiveReels((prev) =>
+        prev.map((r) => (r.id === videoId || (reel.postUrl && r.url === reel.postUrl) ? { ...r, views: num } : r))
+      );
+
+      // 2. Si proviene de publicaciones del calendario, persistir en `publicaciones`
+      if (reel.origen !== 'scraped_live') {
+        await db.from('publicaciones').update({ vistas_obtenidas: num, updated_at: nowIso }).eq('id', videoId);
+        await updateVideo(videoId, { vistas_obtenidas: num });
+        await db
+          .from('reels_rastreados')
+          .update({ vistas: num, fecha_actualizacion: nowIso })
+          .eq('publicacion_id', videoId);
+      } else if (reel.postUrl && reel.postUrl.startsWith('http')) {
+        // Si es un reel en vivo de Monid, actualizar también reels_rastreados por URL y cualquier publicación enlazada
+        await db
+          .from('reels_rastreados')
+          .update({ vistas: num, fecha_actualizacion: nowIso })
+          .eq('url', reel.postUrl);
+        await db
+          .from('publicaciones')
+          .update({ vistas_obtenidas: num, updated_at: nowIso })
+          .eq('post_url_publica', reel.postUrl);
+      }
 
       setTrackedReels((prev) =>
-        prev.map((tr) => (tr.publicacion_id === videoId ? { ...tr, vistas: num } : tr))
+        prev.map((tr) =>
+          tr.publicacion_id === videoId || (reel.postUrl && tr.url === reel.postUrl)
+            ? { ...tr, vistas: num }
+            : tr
+        )
       );
 
       setEditingReelId(null);
       setEditViewsInput('');
     } catch (err: any) {
       console.error('Error guardando vistas:', err);
+      setReelFeedback({
+        success: false,
+        msg: `No se pudieron guardar las vistas manualmente: ${err?.message || 'Error de BD'}`,
+      });
     } finally {
       setSavingViewsId(null);
     }
@@ -850,13 +892,13 @@ export function ScraperMonitor() {
                             className="w-16 px-1.5 py-0.5 text-[11px] text-white bg-transparent outline-none font-mono"
                             autoFocus
                             onKeyDown={(e) => {
-                              if (e.key === 'Enter') handleSaveViews(reel.id);
+                              if (e.key === 'Enter') handleSaveViews(reel);
                               if (e.key === 'Escape') setEditingReelId(null);
                             }}
                           />
                           <button
                             type="button"
-                            onClick={() => handleSaveViews(reel.id)}
+                            onClick={() => handleSaveViews(reel)}
                             disabled={savingViewsId === reel.id}
                             className="p-1 rounded bg-orange-500/20 text-orange-400 hover:bg-orange-500/30 transition-all"
                             title="Guardar vistas"

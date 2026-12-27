@@ -553,10 +553,22 @@ export class SupabaseMonidStorage implements IMonidStorageAdapter {
     }
 
     const blob = await this.loadFallbackBlob();
-    return blob.snapshots
-      .filter((s) => s.cuentaId === cuentaId)
-      .slice(-limit)
-      .reverse();
+    const byVideo = new Map<string, VideoSnapshotRecord>();
+    for (const s of blob.snapshots) {
+      if (s.cuentaId !== cuentaId) continue;
+      const prev = byVideo.get(s.tiktokVideoId);
+      if (!prev || s.views > prev.views) {
+        byVideo.set(s.tiktokVideoId, s);
+      }
+    }
+    return Array.from(byVideo.values())
+      .sort((a, b) => {
+        const ta = a.publishedAt ? new Date(a.publishedAt).getTime() : 0;
+        const tb = b.publishedAt ? new Date(b.publishedAt).getTime() : 0;
+        if (tb !== ta) return tb - ta;
+        return b.snapshotDate.localeCompare(a.snapshotDate);
+      })
+      .slice(0, limit);
   }
 
   async saveVideoSnapshots(snapshots: VideoSnapshotRecord[]): Promise<void> {

@@ -83,7 +83,7 @@ export function ChartsSection() {
       const dayStr = format(d, 'yyyy-MM-dd');
       const label = format(d, 'dd MMM', { locale: es });
       const publishedThatDay = accountVideos.filter((v) => {
-        if (v.estado !== 'PUBLICADO') return false;
+        if (v.estado !== 'PUBLICADO' && (v.vistas_obtenidas || 0) <= 0) return false;
         const targetDate = v.publicado_en || v.programado_para;
         return targetDate && format(new Date(targetDate), 'yyyy-MM-dd') === dayStr;
       });
