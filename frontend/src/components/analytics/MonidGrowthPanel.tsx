@@ -791,9 +791,26 @@ export function MonidGrowthPanel({
                   <thead>
                     <tr className="border-b border-white/10 bg-black/40 text-[10px] uppercase text-zinc-400">
                       <th className="text-left px-3 py-2">Video / Tema</th>
-                      <th className="text-left px-3 py-2">Ventana</th>
-                      <th className="text-right px-3 py-2">Vistas (Velocidad)</th>
-                      <th className="text-right px-3 py-2">Eng · Comm/V · Share/V</th>
+                      <th className="text-left px-3 py-2">Antigüedad</th>
+                      <th className="text-right px-3 py-2">Vistas / Ritmo</th>
+                      <th
+                        className="text-right px-3 py-2 cursor-help"
+                        title="(Likes + Comentarios + Compartidos + Guardados) ÷ Vistas. Meta sana en TikTok: 4% – 8%+"
+                      >
+                        Interacción
+                      </th>
+                      <th
+                        className="text-right px-3 py-2 cursor-help"
+                        title="Porcentaje de espectadores que comentan. Buena señal: ≥ 0.35%"
+                      >
+                        Coment. / Vista
+                      </th>
+                      <th
+                        className="text-right px-3 py-2 cursor-help"
+                        title="Porcentaje de espectadores que comparten el video. Señal muy fuerte: ≥ 0.60%"
+                      >
+                        Compart. / Vista
+                      </th>
                       <th className="text-left px-3 py-2">Estado</th>
                     </tr>
                   </thead>
@@ -845,9 +862,40 @@ export function MonidGrowthPanel({
                               {sig.views_per_hour}/h
                             </span>
                           </td>
-                          <td className="px-3 py-2.5 text-right font-mono text-[11px] text-zinc-300 whitespace-nowrap">
-                            {sig.engagement_rate_pct}% · {sig.comment_to_view_pct}% ·{' '}
-                            {sig.share_to_view_pct}%
+                          <td className="px-3 py-2.5 text-right font-mono text-[11px] whitespace-nowrap">
+                            <span
+                              className={`font-bold ${
+                                sig.engagement_rate_pct >= 4
+                                  ? 'text-emerald-300'
+                                  : sig.engagement_rate_pct >= 2
+                                  ? 'text-amber-300'
+                                  : 'text-zinc-400'
+                              }`}
+                            >
+                              {sig.engagement_rate_pct}%
+                            </span>
+                          </td>
+                          <td className="px-3 py-2.5 text-right font-mono text-[11px] whitespace-nowrap">
+                            <span
+                              className={
+                                sig.comment_to_view_pct >= 0.35
+                                  ? 'text-cyan-300 font-bold'
+                                  : 'text-zinc-300'
+                              }
+                            >
+                              {sig.comment_to_view_pct}%
+                            </span>
+                          </td>
+                          <td className="px-3 py-2.5 text-right font-mono text-[11px] whitespace-nowrap">
+                            <span
+                              className={
+                                sig.share_to_view_pct >= 0.6
+                                  ? 'text-emerald-300 font-bold'
+                                  : 'text-zinc-300'
+                              }
+                            >
+                              {sig.share_to_view_pct}%
+                            </span>
                           </td>
                           <td className="px-3 py-2.5">{statusPill(sig.status)}</td>
                         </tr>
