@@ -266,6 +266,58 @@ export const PackagingCheckItemSchema = z.object({
   passed_or_required: z.boolean(),
 });
 
+export const AccountStageDiagnosisSchema = z.object({
+  stage: z.enum(['RESCUE_FLOOR', 'STABILIZE_CONSISTENCY', 'SCALE_OUTLIERS']),
+  stage_label: z.string().min(1),
+  strategic_mission: z.string().min(1),
+});
+export type AccountStageDiagnosis = z.infer<typeof AccountStageDiagnosisSchema>;
+
+export const BatchDecisionRulesSchema = z.object({
+  win_target_72h: z.string().min(1),
+  kill_switch_24h: z.string().min(1),
+  min_views_to_continue_p25: z.number().nonnegative(),
+  target_views_to_scale_p50: z.number().nonnegative(),
+  stretch_views_p75: z.number().nonnegative(),
+});
+export type BatchDecisionRules = z.infer<typeof BatchDecisionRulesSchema>;
+
+export const BatchPieceSlotSchema = z.object({
+  slot_label: z.string().min(1),
+  role: z.enum(['REPACKAGE_RESCUE', 'WINNER_EXPLOIT', 'CONTROLLED_EXPLORE']),
+  count: z.number().int().positive(),
+  source_video_id: z.string().nullable().optional(),
+  execution_brief: z.string().min(1),
+});
+export type BatchPieceSlot = z.infer<typeof BatchPieceSlotSchema>;
+
+export const BatchMemorySchema = z.object({
+  has_previous_batch: z.boolean(),
+  previous_cycle_date: z.string().nullable(),
+  previous_variable_axis: z.string().nullable(),
+  previous_p50: z.number().nonnegative().nullable(),
+  current_p50: z.number().nonnegative(),
+  p50_delta_pct: z.number().nullable(),
+  verdict: z.enum([
+    'FIRST_BASELINE',
+    'IMPROVED_CONSOLIDATE',
+    'FLAT_ITERATE',
+    'REGRESSED_PIVOT',
+  ]),
+  learning_summary: z.string().min(1),
+});
+export type BatchMemory = z.infer<typeof BatchMemorySchema>;
+
+export const ScheduledQueueAuditSchema = z.object({
+  queued_count: z.number().int().nonnegative(),
+  exact_round_minute_count: z.number().int().nonnegative(),
+  too_close_under_3h_count: z.number().int().nonnegative(),
+  repeated_opening_count: z.number().int().nonnegative(),
+  queue_health: z.enum(['EMPTY', 'CLEAN', 'NEEDS_JITTER_OR_EDIT']),
+  findings: z.array(z.string()).default([]),
+});
+export type ScheduledQueueAudit = z.infer<typeof ScheduledQueueAuditSchema>;
+
 export const BatchPlanSchema = z.object({
   batch_size_pieces: z.number().int().min(6).max(10).default(6),
   keep_constant: z.array(z.string()).min(1),
@@ -275,6 +327,11 @@ export const BatchPlanSchema = z.object({
     exact_change: z.string().min(1),
     recommended_title_or_hook: z.string().optional(),
   }),
+  account_stage: AccountStageDiagnosisSchema.optional(),
+  decision_rules: BatchDecisionRulesSchema.optional(),
+  piece_recipe: z.array(BatchPieceSlotSchema).optional(),
+  batch_memory: BatchMemorySchema.optional(),
+  scheduled_queue_audit: ScheduledQueueAuditSchema.optional(),
   packaging_checks: z.array(PackagingCheckItemSchema).default([]),
   publish_gate: PublishGateSchema,
   gate_reason: z.string().min(1),

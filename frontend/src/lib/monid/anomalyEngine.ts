@@ -1,8 +1,13 @@
 // src/lib/monid/anomalyEngine.ts
 import {
   ANALYSIS_COHORT_SIZE,
+  type AccountStageDiagnosis,
   type AgeWindow,
+  type BatchDecisionRules,
+  type BatchMemory,
+  type BatchPieceSlot,
   type CadenceAudit,
+  type ScheduledQueueAudit,
   type VelocitySignalItem,
   type VideoAnomalyRecord,
   type VideoSignalStatus,
@@ -380,6 +385,301 @@ export function computePostingCadenceAndRobotRisk(
     anti_bot_recommendations: recommendations,
   };
 }
+
+/**
+ * 1. Diagnóstico de Etapa de la Cuenta ("¿Cuál es la misión estratégica de este lote?")
+ */
+export function diagnoseAccountStage(params: {
+  percentiles: { p25: number; p50: number; p75: number; p90: number };
+  hasSevereDropVsP25: boolean;
+  robotRiskLevel: CadenceAudit['robot_like_risk_level'];
+}): AccountStageDiagnosis {
+  const { percentiles: p, hasSevereDropVsP25, robotRiskLevel } = params;
+  const spreadRatio = p.p90 / Math.max(p.p25, 1);
+
+  if (p.p50 < 1200 || robotRiskLevel === 'high' || hasSevereDropVsP25) {
+    return {
+      stage: 'RESCUE_FLOOR',
+      stage_label: 'Fase Rescate · Subir y Proteger el Piso (P25/P50)',
+      strategic_mission:
+        robotRiskLevel === 'high'
+          ? `Misión del lote: eliminar señales de automatización rígida (riesgo robot ALTO) y fricción temprana para destrabar la distribución base (P50 actual: ${p.p50.toLocaleString()} vistas) antes de buscar virales.`
+          : `Misión del lote: sacar a la cuenta del piso bajo/caída reciente (P25: ${p.p25.toLocaleString()} · P50: ${p.p50.toLocaleString()} vistas) asegurando retención limpia en los primeros 3 segundos.`,
+    };
+  }
+
+  if (spreadRatio >= 3.5) {
+    return {
+      stage: 'STABILIZE_CONSISTENCY',
+      stage_label: 'Fase Consistencia · Cerrar Brecha entre Picos y Caídas',
+      strategic_mission: `Misión del lote: la cuenta ya demostró techo alto (P90: ${p.p90.toLocaleString()} vistas) pero tiene alta dispersión frente a P25 (${p.p25.toLocaleString()} vistas, ${spreadRatio.toFixed(1)}×). Estandarizar el molde del outlier ganador para volver predecible la mediana.`,
+    };
+  }
+
+  return {
+    stage: 'SCALE_OUTLIERS',
+    stage_label: 'Fase Escalado · Romper Techo hacia P75–P90',
+    strategic_mission: `Misión del lote: base saludable y consistente (P50: ${p.p50.toLocaleString()} vistas). El objetivo es desplazar el lote hacia el rango superior (${p.p75.toLocaleString()}–${p.p90.toLocaleString()} vistas) intensificando la promesa inicial y re-empacando los temas con mejor share/comment.`,
+  };
+}
+
+/**
+ * 2. Meta Numérica de Éxito a 72h y Regla de Aborto Temprano (Kill-Switch a 24h)
+ */
+export function buildBatchDecisionRules(params: {
+  batchSize: number;
+  percentiles: { p25: number; p50: number; p75: number; p90: number };
+  currentAxis: string;
+}): BatchDecisionRules {
+  const { batchSize, percentiles: p, currentAxis } = params;
+  const requiredWins = Math.max(3, Math.ceil(batchSize * 0.65));
+  const fallbackAxis = currentAxis === 'HOOK' ? 'PACKAGING_SAFE_ZONE o DURATION' : 'HOOK (0-3s)';
+
+  return {
+    win_target_72h: `Meta de éxito (72h): al menos ${requiredWins} de las ${batchSize} piezas superan ${p.p50.toLocaleString()} vistas (P50) y al menos 1 pieza alcanza ≥ ${p.p75.toLocaleString()} vistas (P75).`,
+    kill_switch_24h: `Kill-Switch / Aborto (24h): si las primeras 3 piezas publicadas del lote quedan por debajo de ${p.p25.toLocaleString()} vistas (P25) cumplidas 24h, DETENER el lote sin quemar las ${Math.max(1, batchSize - 3)} piezas restantes y pivotar a ${fallbackAxis}.`,
+    min_views_to_continue_p25: p.p25,
+    target_views_to_scale_p50: p.p50,
+    stretch_views_p75: p.p75,
+  };
+}
+
+/**
+ * 4. Composición Interna del Lote (Receta exacta de las 6–10 piezas manteniendo 1 sola variable experimental)
+ */
+export function buildBatchPieceRecipe(params: {
+  batchSize: number;
+  variableAxis: string;
+  velocitySignals: VelocitySignalItem[];
+  bestVideo?: VideoSnapshotRecord | null;
+}): BatchPieceSlot[] {
+  const total = Math.max(6, Math.min(10, Math.round(params.batchSize || 6)));
+  const repackCandidates = params.velocitySignals.filter((s) => s.status === 'repackage_candidate');
+  const outlierWinner =
+    params.velocitySignals.find((s) => s.status === 'outlier_winner') || null;
+  const winnerRefTitle =
+    outlierWinner?.topic_or_title ||
+    params.bestVideo?.caption?.replace(/#[\p{L}\p{N}_]+/gu, '').trim().slice(0, 55) ||
+    'clip de mayor alcance de la cuenta';
+  const winnerId = outlierWinner?.tiktok_video_id || params.bestVideo?.tiktokVideoId || null;
+
+  const slots: BatchPieceSlot[] = [];
+  let cursor = 1;
+
+  const rescueCount = repackCandidates.length > 0 ? Math.min(2, repackCandidates.length) : 0;
+  const exploreCount = total >= 8 ? 2 : 1;
+  const exploitCount = Math.max(2, total - rescueCount - exploreCount);
+
+  if (rescueCount > 0) {
+    const end = cursor + rescueCount - 1;
+    const refCand = repackCandidates[0];
+    slots.push({
+      slot_label: cursor === end ? `Pieza ${cursor}` : `Piezas ${cursor}–${end}`,
+      role: 'REPACKAGE_RESCUE',
+      count: rescueCount,
+      source_video_id: refCand.tiktok_video_id,
+      execution_brief: `Re-empaque directo de "${refCand.topic_or_title.slice(0, 50)}" (${refCand.engagement_rate_pct}% eng, ${refCand.views.toLocaleString()} vistas): conservar cuerpo/idea validada aplicando el ajuste de ${params.variableAxis}.`,
+    });
+    cursor = end + 1;
+  }
+
+  {
+    const end = cursor + exploitCount - 1;
+    slots.push({
+      slot_label: cursor === end ? `Pieza ${cursor}` : `Piezas ${cursor}–${end}`,
+      role: 'WINNER_EXPLOIT',
+      count: exploitCount,
+      source_video_id: winnerId,
+      execution_brief: `Explotación del formato ganador ("${winnerRefTitle}"): mantener su ritmo y duración, aplicando de forma uniforme la variable única (${params.variableAxis}).`,
+    });
+    cursor = end + 1;
+  }
+
+  if (cursor <= total) {
+    slots.push({
+      slot_label: cursor === total ? `Pieza ${cursor}` : `Piezas ${cursor}–${total}`,
+      role: 'CONTROLLED_EXPLORE',
+      count: total - cursor + 1,
+      source_video_id: null,
+      execution_brief: `Exploración controlada: probar 1 sub-ángulo fresco del mismo nicho respetando la misma variable única (${params.variableAxis}) para descubrir el próximo outlier.`,
+    });
+  }
+
+  return slots;
+}
+
+/**
+ * 5. Memoria entre Lotes (Compara el reporte anterior guardado en BD contra la cohorte actual)
+ */
+export function computeBatchMemoryComparison(params: {
+  currentP50: number;
+  previousReport?: {
+    cycleDate?: string | null;
+    p50?: number | null;
+    variableAxis?: string | null;
+  } | null;
+}): BatchMemory {
+  const curr = Math.max(0, Math.round(params.currentP50 || 0));
+  const prev = params.previousReport;
+  const prevP50 =
+    prev && typeof prev.p50 === 'number' && prev.p50 > 0 ? Math.round(prev.p50) : null;
+
+  if (!prev || prevP50 === null) {
+    return {
+      has_previous_batch: false,
+      previous_cycle_date: null,
+      previous_variable_axis: null,
+      previous_p50: null,
+      current_p50: curr,
+      p50_delta_pct: null,
+      verdict: 'FIRST_BASELINE',
+      learning_summary: `Línea base inicial registrada (P50 = ${curr.toLocaleString()} vistas). El próximo ciclo comparará automáticamente si este lote subió o bajó la mediana.`,
+    };
+  }
+
+  const deltaPct = Number((((curr - prevP50) / Math.max(prevP50, 1)) * 100).toFixed(1));
+  const axisLabel = prev.variableAxis || 'HOOK';
+  const dateLabel = prev.cycleDate || 'ciclo previo';
+
+  if (deltaPct >= 10) {
+    return {
+      has_previous_batch: true,
+      previous_cycle_date: prev.cycleDate || null,
+      previous_variable_axis: axisLabel,
+      previous_p50: prevP50,
+      current_p50: curr,
+      p50_delta_pct: deltaPct,
+      verdict: 'IMPROVED_CONSOLIDATE',
+      learning_summary: `Progreso positivo (+${deltaPct}% vs ${dateLabel}): tras trabajar ${axisLabel}, la mediana P50 subió de ${prevP50.toLocaleString()} a ${curr.toLocaleString()} vistas. Congela ese aprendizaje como constante y avanza al siguiente cuello de botella.`,
+    };
+  }
+
+  if (deltaPct <= -10) {
+    return {
+      has_previous_batch: true,
+      previous_cycle_date: prev.cycleDate || null,
+      previous_variable_axis: axisLabel,
+      previous_p50: prevP50,
+      current_p50: curr,
+      p50_delta_pct: deltaPct,
+      verdict: 'REGRESSED_PIVOT',
+      learning_summary: `Retroceso detectado (${deltaPct}% vs ${dateLabel}): con el eje previo (${axisLabel}) la mediana pasó de ${prevP50.toLocaleString()} a ${curr.toLocaleString()} vistas. Prohibido repetir el mismo ajuste: este lote pivota de variable para recuperar el piso.`,
+    };
+  }
+
+  return {
+    has_previous_batch: true,
+    previous_cycle_date: prev.cycleDate || null,
+    previous_variable_axis: axisLabel,
+    previous_p50: prevP50,
+    current_p50: curr,
+    p50_delta_pct: deltaPct,
+    verdict: 'FLAT_ITERATE',
+    learning_summary: `Mediana estable (${deltaPct >= 0 ? '+' : ''}${deltaPct}% vs ${dateLabel}, P50 ${prevP50.toLocaleString()} → ${curr.toLocaleString()} vistas tras probar ${axisLabel}). El cambio previo no movió la aguja: se requiere mayor contraste en la variable de este lote.`,
+  };
+}
+
+export interface QueuedPublicationCandidate {
+  id: string;
+  titulo: string;
+  descripcion: string;
+  programadoPara: string; // ISO
+  estado: string;
+}
+
+/**
+ * 6. Auditoría de la Cola Futura que YA está programada/borrador en el Calendario
+ */
+export function auditUpcomingScheduledQueue(
+  upcomingVideos: QueuedPublicationCandidate[],
+  tzOffsetHours = -4
+): ScheduledQueueAudit {
+  if (!upcomingVideos || upcomingVideos.length === 0) {
+    return {
+      queued_count: 0,
+      exact_round_minute_count: 0,
+      too_close_under_3h_count: 0,
+      repeated_opening_count: 0,
+      queue_health: 'EMPTY',
+      findings: [
+        'No hay videos futuros en cola (PROGRAMADO/BORRADOR) para esta cuenta; agenda un lote de 6 piezas siguiendo la receta superior.',
+      ],
+    };
+  }
+
+  const sorted = [...upcomingVideos]
+    .map((v) => ({ ...v, ts: new Date(v.programadoPara).getTime() }))
+    .filter((v) => !isNaN(v.ts))
+    .sort((a, b) => a.ts - b.ts);
+
+  let exactRoundMinuteCount = 0;
+  let tooCloseUnder3hCount = 0;
+  const openings: string[] = [];
+
+  for (let i = 0; i < sorted.length; i++) {
+    const item = sorted[i];
+    const shifted = new Date(item.ts + tzOffsetHours * 3_600_000);
+    const min = shifted.getUTCMinutes();
+    if (min === 0 || min === 30 || min === 1 || min === 59 || min === 29 || min === 31) {
+      exactRoundMinuteCount++;
+    }
+    if (i > 0) {
+      const gapH = (item.ts - sorted[i - 1].ts) / 3_600_000;
+      if (gapH < 3) tooCloseUnder3hCount++;
+    }
+    const opening = (item.descripcion || item.titulo || '')
+      .toLowerCase()
+      .replace(/#[\p{L}\p{N}_]+/gu, '')
+      .replace(/[^\p{L}\p{N}\s]/gu, '')
+      .trim()
+      .slice(0, 45);
+    if (opening.length >= 10) openings.push(opening);
+  }
+
+  const uniqueOpenings = new Set(openings);
+  const repeatedOpeningCount = Math.max(0, openings.length - uniqueOpenings.size);
+
+  const findings: string[] = [];
+  if (exactRoundMinuteCount > 0) {
+    findings.push(
+      `${exactRoundMinuteCount} de ${sorted.length} video(s) en cola están agendados en minuto redondo (:00 o :30): aplica Jitter Humano para evitar huella de bot.`
+    );
+  }
+  if (tooCloseUnder3hCount > 0) {
+    findings.push(
+      `${tooCloseUnder3hCount} par(es) en cola futura tienen menos de 3h de separación entre sí (riesgo de canibalización/ráfaga).`
+    );
+  }
+  if (repeatedOpeningCount > 0) {
+    findings.push(
+      `${repeatedOpeningCount} video(s) en cola repiten la misma apertura de texto/copy.`
+    );
+  }
+  if (sorted.length < 6) {
+    findings.push(
+      `Tienes ${sorted.length} video(s) en cola: faltan ${6 - sorted.length} para completar el tamaño mínimo de lote experimental (6 piezas).`
+    );
+  }
+
+  const hasIssues =
+    exactRoundMinuteCount > 0 || tooCloseUnder3hCount > 0 || repeatedOpeningCount > 0;
+
+  if (!hasIssues && findings.length === 0) {
+    findings.push(
+      `Cola futura saludable (${sorted.length} piezas): horarios orgánicos sin minutos rígidos, separación >= 3h y aperturas variadas.`
+    );
+  }
+
+  return {
+    queued_count: sorted.length,
+    exact_round_minute_count: exactRoundMinuteCount,
+    too_close_under_3h_count: tooCloseUnder3hCount,
+    repeated_opening_count: repeatedOpeningCount,
+    queue_health: hasIssues ? 'NEEDS_JITTER_OR_EDIT' : 'CLEAN',
+    findings,
+  };
+}
+
 export function evaluateAccountAnomalies(params: {
   cuentaId: string;
   recentVideos: VideoSnapshotRecord[];

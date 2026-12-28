@@ -1,20 +1,29 @@
 // src/lib/monid/aiGrowthAuditor.ts
 import {
+  auditUpcomingScheduledQueue,
+  buildBatchDecisionRules,
+  buildBatchPieceRecipe,
   buildVelocityAndTractionSignals,
   classifyAgeWindow,
   classifyDurationBucket,
+  computeBatchMemoryComparison,
   computeCohortPercentiles,
   computeMedian,
   computePostingCadenceAndRobotRisk,
+  diagnoseAccountStage,
+  type QueuedPublicationCandidate,
 } from './anomalyEngine';
 import {
   GrowthAuditOutputSchema,
+  type AccountStageDiagnosis,
   type AgeWindow,
+  type BatchMemory,
   type CadenceAudit,
   type CohortStats,
   type ConfidenceLevel,
   type GrowthAuditOutput,
   type NormalizedTikTokVideo,
+  type ScheduledQueueAudit,
   type TopLevelComment,
   type TranscriptSegment,
   type VelocitySignalItem,
@@ -34,14 +43,22 @@ export interface NicheSearchContext {
   results: NormalizedTikTokVideo[];
 }
 
+export interface PreviousBatchReference {
+  cycleDate?: string | null;
+  p50?: number | null;
+  variableAxis?: string | null;
+}
+
 export interface GrowthAuditInput {
   accountHandle: string;
-  recentVideos: VideoSnapshotRecord[]; // Máx 5 reels del monitor
+  recentVideos: VideoSnapshotRecord[]; // Cohorte activa de hasta 20 reels
   historicalSnapshots: VideoSnapshotRecord[]; // Cohorte histórica en BD
   anomalies: VideoAnomalyRecord[];
   bestEvidence: VideoDeepEvidence | null;
   worstEvidence: VideoDeepEvidence | null;
   nicheSearch?: NicheSearchContext | null;
+  previousBatch?: PreviousBatchReference | null;
+  upcomingScheduledQueue?: QueuedPublicationCandidate[];
   hasPrivateTelemetry?: boolean; // false siempre para datos públicos de Monid
   geminiApiKey?: string;
   geminiModel?: string;
@@ -61,6 +78,9 @@ export interface PrecomputedSampleFacts {
   percentiles: { p25: number; p50: number; p75: number; p90: number };
   velocitySignals: VelocitySignalItem[];
   cadenceAudit: CadenceAudit;
+  accountStage: AccountStageDiagnosis;
+  batchMemory: BatchMemory;
+  scheduledQueueAudit: ScheduledQueueAudit;
   nicheDemandSignal: CohortStats['niche_search_signal'];
   hasSevereDropVsP25: boolean;
   hasPackagingFrictionInComments: boolean;
@@ -114,7 +134,9 @@ export function precomputeSampleFacts(
   bestEvidence: VideoDeepEvidence | null,
   worstEvidence: VideoDeepEvidence | null,
   nicheSearch?: NicheSearchContext | null,
-  now: Date = new Date()
+  now: Date = new Date(),
+  previousBatch?: PreviousBatchReference | null,
+  upcomingScheduledQueue?: QueuedPublicationCandidate[]
 ): PrecomputedSampleFacts {
   const byId = new Map<string, VideoSnapshotRecord>();
   for (const v of [...historicalSnapshots, ...recentVideos]) {
@@ -258,6 +280,19 @@ export function precomputeSampleFacts(
   const certaintyCap: 'low' | 'medium' =
     active.length < 4 || isTruncated || hasSevereScarcity ? 'low' : 'medium';
 
+  const accountStage = diagnoseAccountStage({
+    percentiles,
+    hasSevereDropVsP25,
+    robotRiskLevel: cadenceAudit.robot_like_risk_level,
+  });
+
+  const batchMemory = computeBatchMemoryComparison({
+    currentP50: percentiles.p50,
+    previousReport: previousBatch || null,
+  });
+
+  const scheduledQueueAudit = auditUpcomingScheduledQueue(upcomingScheduledQueue || [], -4);
+
   return {
     sampleSize: active.length,
     cohortTotalSize: cohort.length,
@@ -270,6 +305,9 @@ export function precomputeSampleFacts(
     percentiles,
     velocitySignals,
     cadenceAudit,
+    accountStage,
+    batchMemory,
+    scheduledQueueAudit,
     nicheDemandSignal,
     hasSevereDropVsP25,
     hasPackagingFrictionInComments,
@@ -487,6 +525,24 @@ export function enforceEpistemicGuardrails(
     batch_plan: {
       ...parsed.batch_plan,
       batch_size_pieces: safeBatchSize,
+      account_stage: parsed.batch_plan.account_stage || facts.accountStage,
+      decision_rules:
+        parsed.batch_plan.decision_rules ||
+        buildBatchDecisionRules({
+          batchSize: safeBatchSize,
+          percentiles: p,
+          currentAxis: parsed.batch_plan.single_variable_test.variable_axis,
+        }),
+      piece_recipe:
+        parsed.batch_plan.piece_recipe && parsed.batch_plan.piece_recipe.length > 0
+          ? parsed.batch_plan.piece_recipe
+          : buildBatchPieceRecipe({
+              batchSize: safeBatchSize,
+              variableAxis: parsed.batch_plan.single_variable_test.variable_axis,
+              velocitySignals: facts.velocitySignals,
+            }),
+      batch_memory: facts.batchMemory,
+      scheduled_queue_audit: facts.scheduledQueueAudit,
       publish_gate: finalGate,
       gate_reason: gateReason,
     },
@@ -633,10 +689,27 @@ export function buildDeterministicFallbackAudit(
         1.4
   );
 
+  const bestIsGenericId = !best?.caption?.replace(/#[\p{L}\p{N}_]+/gu, '').trim();
+  const bestLabelHuman = bestHookRaw
+    ? `"${bestHookRaw.slice(0, 80)}"`
+    : !bestIsGenericId
+    ? `"${bestCaptionOpening}"`
+    : `tu video con más alcance (${best?.views?.toLocaleString() || 0} vistas, ${topVel} v/h)`;
+  const worstIsGenericId = !worst?.caption?.replace(/#[\p{L}\p{N}_]+/gu, '').trim();
+  const worstLabelHuman = worstHookRaw
+    ? `"${worstHookRaw.slice(0, 80)}"`
+    : !worstIsGenericId
+    ? `"${worstCaptionOpening}"`
+    : `tu video con menos alcance (${worst?.views?.toLocaleString() || 0} vistas, ${lowVel} v/h)`;
+
   if (facts.hasPackagingFrictionInComments) {
     singleAxis = 'PACKAGING_SAFE_ZONE';
     singleChange =
       'Reubicar subtítulos y textos quemados al tercio central, respetando márgenes seguros (220px inferior y 90px derecho) para resolver la fricción reportada en comentarios.';
+  } else if (facts.nicheDemandSignal.demand_verdict === 'cold_topic') {
+    singleAxis = 'TOPIC_ANGLE';
+    singleChange = `El tema/hashtag "${facts.nicheDemandSignal.query_used}" tiene baja demanda actual en TikTok (mediana externa: ${facts.nicheDemandSignal.reference_median_views.toLocaleString()} vistas). En este lote, cambia el ángulo y los 2–3 hashtags secundarios hacia búsquedas más amplias del mismo nicho (manteniendo los obligatorios de campaña).`;
+    recommendedHookModel = `Probar 3 sub-ángulos con mayor búsqueda que "${facts.nicheDemandSignal.query_used}" (ej. problema cotidiano, error común o noticia reciente del nicho).`;
   } else if (hasClearDurationGap && best && worst) {
     singleAxis = 'DURATION';
     singleChange = `Ajustar la duración del lote hacia el rango del outlier ganador (~${best.durationSec}s, ${topVel} v/h) frente al extremo bajo (~${worst.durationSec}s, ${lowVel} v/h), manteniendo el mismo estilo de hook y edición.`;
@@ -650,7 +723,21 @@ export function buildDeterministicFallbackAudit(
   ) {
     singleAxis = 'CTA';
     singleChange = `Mantener duración y apertura actual pero añadir 1 pregunta cerrada A/B en los últimos 3s y en la primera línea del copy para subir el engagement mediano actual (${facts.medianEngagementPct}%) y Comment/View (${facts.medianCommentPerViewPct}%).`;
-    recommendedHookModel = `¿Tú qué harías en este caso: A o B? ${bestCaptionOpening.slice(0, 60)}`;
+    recommendedHookModel = `¿Tú qué harías en este caso: A o B? ${!bestIsGenericId ? bestCaptionOpening.slice(0, 60) : ''}`.trim();
+  }
+
+  // Si la memoria entre lotes detecta REGRESIÓN (<= -10% vs lote anterior) con esa misma variable, pivotar automáticamente
+  if (
+    facts.batchMemory.verdict === 'REGRESSED_PIVOT' &&
+    facts.batchMemory.previous_variable_axis === singleAxis
+  ) {
+    if (singleAxis === 'HOOK') {
+      singleAxis = hasClearDurationGap ? 'DURATION' : 'PACKAGING_SAFE_ZONE';
+      singleChange = `Pivote por memoria de lote (HOOK retrocedió ${facts.batchMemory.p50_delta_pct}%): mantener apertura limpia y aislar ahora ${singleAxis} durante las próximas 6 piezas.`;
+    } else {
+      singleAxis = 'HOOK';
+      singleChange = `Pivote por memoria de lote (${facts.batchMemory.previous_variable_axis} retrocedió ${facts.batchMemory.p50_delta_pct}%): volver al eje HOOK replicando la apertura directa de "${bestCaptionOpening.slice(0, 60)}".`;
+    }
   }
 
   const keepConstant = [
@@ -731,16 +818,30 @@ export function buildDeterministicFallbackAudit(
           id: 'H1',
           statement:
             singleAxis === 'PACKAGING_SAFE_ZONE'
-              ? 'Hipótesis de empaque: despejar la safe-zone inferior/derecha reducirá abandono temprano en los clips con buen ratio relativo.'
-              : 'Hipótesis de velocidad temprana: reemplazar introducciones neutras en 0-3s por una afirmación/tensión específica desplazará la mediana del lote hacia P75 en las primeras 24-72h.',
+              ? 'Tu problema principal es de lectura/empaque: la gente reporta texto tapado o cortado por la interfaz de TikTok. Despejar la zona segura (220px abajo, 90px derecha) debería frenar abandonos tempranos.'
+              : singleAxis === 'TOPIC_ANGLE' && facts.nicheDemandSignal.demand_verdict === 'cold_topic'
+              ? `Techo de demanda temática: "${facts.nicheDemandSignal.query_used}" tiene poco alcance general ahora (mediana externa ${facts.nicheDemandSignal.reference_median_views.toLocaleString()} vistas). Antes de optimizar edición, conviene ampliar el ángulo del tema.`
+              : singleAxis === 'TOPIC_ANGLE'
+              ? `Desgaste por repetición (${facts.cadenceAudit.repeated_caption_ratio_pct}% copys similares): variar el ángulo y primera línea en cada video debería reactivar distribución nueva.`
+              : singleAxis === 'DURATION' && best && worst
+              ? `Diferencia clara de duración: tus videos de ~${best.durationSec}s rinden a ${topVel} vistas/h frente a ~${worst.durationSec}s (${lowVel} vistas/h). Acercar todo el lote a ~${best.durationSec}s debería subir tu mediana.`
+              : singleAxis === 'CTA'
+              ? `Alcance sin conversación: el engagement mediano está en ${facts.medianEngagementPct}% (meta sana 4–8%). Pedir 1 respuesta simple A/B al final debería generar más comentarios y empuje algorítmico.`
+              : `Diferencia de arranque (${topVel} vs ${lowVel} vistas/h): los primeros 3 segundos determinan si el video entra a más audiencia o se frena pronto.`,
           confidence: facts.certaintyCap,
           supporting_evidence: [
-            `Apertura superior: "${bestHook.slice(0, 85)}"`,
-            `Apertura inferior: "${worstHook.slice(0, 85)}"`,
+            `Mejor video: ${bestLabelHuman} — ${best?.views?.toLocaleString() || 0} vistas (${topVel} v/h, ${bestSig?.engagement_rate_pct ?? 0}% eng).`,
+            `Peor video: ${worstLabelHuman} — ${worst?.views?.toLocaleString() || 0} vistas (${lowVel} v/h, ${worstSig?.engagement_rate_pct ?? 0}% eng).`,
             facts.nicheDemandSignal.diagnosis,
           ],
           falsifiable_test:
-            'Aplicar ÚNICAMENTE esta variable en un lote cerrado de 6 piezas manteniendo duración y tema constantes; éxito si >= 4 de 6 piezas superan el P50 actual a las 72h.',
+            singleAxis === 'TOPIC_ANGLE' && facts.nicheDemandSignal.demand_verdict === 'cold_topic'
+              ? `En los próximos 6 videos, cambia el tema/hashtags secundarios hacia 2–3 búsquedas más amplias del nicho (manteniendo duración ~${best?.durationSec || 24}s). Éxito si al menos 4 de 6 superan ${p.p50.toLocaleString()} vistas en 72h.`
+              : singleAxis === 'DURATION' && best
+              ? `Publica 6 videos consecutivos de ~${best.durationSec}s manteniendo el mismo tipo de tema y horario. Éxito si al menos 4 de 6 superan ${p.p50.toLocaleString()} vistas en 72h.`
+              : singleAxis === 'CTA'
+              ? `Agrega una pregunta cerrada A/B en los últimos 3s de tus próximos 6 videos (misma duración y tema). Éxito si el engagement mediano sube por encima de 4% y al menos 4 de 6 superan ${p.p50.toLocaleString()} vistas en 72h.`
+              : `Aplica solo este cambio en los próximos 6 videos dejando fijos duración y horario. Éxito si al menos 4 de 6 superan ${p.p50.toLocaleString()} vistas en 72h.`,
           target_window: '72h',
         },
         ...(repackageCount > 0
@@ -769,6 +870,20 @@ export function buildDeterministicFallbackAudit(
           exact_change: singleChange,
           recommended_title_or_hook: recommendedHookModel,
         },
+        account_stage: facts.accountStage,
+        decision_rules: buildBatchDecisionRules({
+          batchSize: 6,
+          percentiles: p,
+          currentAxis: singleAxis,
+        }),
+        piece_recipe: buildBatchPieceRecipe({
+          batchSize: 6,
+          variableAxis: singleAxis,
+          velocitySignals: facts.velocitySignals,
+          bestVideo: best,
+        }),
+        batch_memory: facts.batchMemory,
+        scheduled_queue_audit: facts.scheduledQueueAudit,
         packaging_checks: [
           {
             area: 'SAFE_ZONE',
@@ -859,7 +974,9 @@ export async function runGrowthAiAudit(
     input.bestEvidence,
     input.worstEvidence,
     input.nicheSearch,
-    input.now || new Date()
+    input.now || new Date(),
+    input.previousBatch,
+    input.upcomingScheduledQueue
   );
 
   const apiKey = (input.geminiApiKey || process.env.GEMINI_API_KEY || '').trim();
@@ -889,6 +1006,9 @@ export async function runGrowthAiAudit(
     },
     crossed_velocity_signals: facts.velocitySignals,
     posting_cadence_and_robot_risk: facts.cadenceAudit,
+    account_stage_diagnosis: facts.accountStage,
+    previous_vs_current_batch_memory: facts.batchMemory,
+    scheduled_calendar_queue_audit: facts.scheduledQueueAudit,
     detected_anomalies: input.anomalies,
     best_video_deep_evidence: compactEvidenceForPrompt(input.bestEvidence),
     worst_video_deep_evidence: compactEvidenceForPrompt(input.worstEvidence),

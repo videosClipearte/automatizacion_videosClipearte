@@ -3,10 +3,15 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   applyMonotonicViewsUpdate,
+  auditUpcomingScheduledQueue,
+  buildBatchDecisionRules,
+  buildBatchPieceRecipe,
   buildVelocityAndTractionSignals,
+  computeBatchMemoryComparison,
   computeCohortPercentiles,
   computeMedian,
   computePostingCadenceAndRobotRisk,
+  diagnoseAccountStage,
   evaluateAccountAnomalies,
 } from '../anomalyEngine';
 import {
@@ -236,5 +241,115 @@ describe('Estimación en Percentiles (P25–P90), Velocidad y Optimización de L
     const burstAudit = computePostingCadenceAndRobotRisk(burstVideos, -4);
     assert.equal(burstAudit.burst_count_under_2h, 1);
     assert.notEqual(burstAudit.robot_like_risk_level, 'low');
+  });
+
+  it('6. Calcula las 5 perspectivas estratégicas del Plan del Siguiente Lote (Etapa, Kill-Switch, Receta, Memoria con pivote y Cola futura)', () => {
+    // 1) Etapa de cuenta
+    const rescueStage = diagnoseAccountStage({
+      percentiles: { p25: 300, p50: 850, p75: 1400, p90: 2100 },
+      hasSevereDropVsP25: false,
+      robotRiskLevel: 'low',
+    });
+    assert.equal(rescueStage.stage, 'RESCUE_FLOOR');
+
+    const consistencyStage = diagnoseAccountStage({
+      percentiles: { p25: 2000, p50: 9500, p75: 18000, p90: 42000 },
+      hasSevereDropVsP25: false,
+      robotRiskLevel: 'low',
+    });
+    assert.equal(consistencyStage.stage, 'STABILIZE_CONSISTENCY');
+
+    const scaleStage = diagnoseAccountStage({
+      percentiles: { p25: 8000, p50: 12000, p75: 17000, p90: 22000 },
+      hasSevereDropVsP25: false,
+      robotRiskLevel: 'low',
+    });
+    assert.equal(scaleStage.stage, 'SCALE_OUTLIERS');
+
+    // 2) Meta de éxito 72h y Kill-Switch 24h
+    const rules = buildBatchDecisionRules({
+      batchSize: 6,
+      percentiles: { p25: 4500, p50: 10000, p75: 16000, p90: 25000 },
+      currentAxis: 'HOOK',
+    });
+    assert.equal(rules.min_views_to_continue_p25, 4500);
+    assert.equal(rules.target_views_to_scale_p50, 10000);
+    assert.ok(rules.kill_switch_24h.includes('Kill-Switch'));
+
+    // 4) Composición interna de 6 piezas (suma exacta = 6 con rescate + explotación + exploración)
+    const cohort: VideoSnapshotRecord[] = [
+      makeSnap('w1', 30000, 20),
+      makeSnap('m2', 11000, 40),
+      makeSnap('m3', 10000, 50),
+      makeSnap('rep1', 4200, 65, { likes: 500, comments: 70, shares: 120, saves: 90 }),
+      makeSnap('l5', 3100, 85),
+    ];
+    const signals = buildVelocityAndTractionSignals({
+      recentVideos: cohort,
+      cohortSnapshots: cohort,
+    });
+    const recipe = buildBatchPieceRecipe({
+      batchSize: 6,
+      variableAxis: 'HOOK',
+      velocitySignals: signals,
+      bestVideo: cohort[0],
+    });
+    const totalPieces = recipe.reduce((acc, s) => acc + s.count, 0);
+    assert.equal(totalPieces, 6);
+    assert.ok(recipe.some((s) => s.role === 'REPACKAGE_RESCUE'));
+    assert.ok(recipe.some((s) => s.role === 'WINNER_EXPLOIT'));
+    assert.ok(recipe.some((s) => s.role === 'CONTROLLED_EXPLORE'));
+
+    // 5) Memoria entre lotes + Pivote automático si el eje previo cayó <= -10%
+    const regressedMem = computeBatchMemoryComparison({
+      currentP50: 10000,
+      previousReport: { cycleDate: '2026-12-20', p50: 15000, variableAxis: 'HOOK' },
+    });
+    assert.equal(regressedMem.verdict, 'REGRESSED_PIVOT');
+
+    // 6) Auditoría de la cola futura programada en el calendario (detecta :00/:30 y < 3h)
+    const t1 = new Date(Date.UTC(2026, 11, 28, 14, 0, 0)).toISOString(); // 10:00 UTC-4 (:00 redondo)
+    const t2 = new Date(Date.UTC(2026, 11, 28, 15, 30, 0)).toISOString(); // 11:30 UTC-4 (:30 redondo y a 1.5h < 3h)
+    const queueAudit = auditUpcomingScheduledQueue(
+      [
+        { id: 'q1', titulo: 'Clip A', descripcion: 'Misma apertura exacta para ambos clips', programadoPara: t1, estado: 'PROGRAMADO' },
+        { id: 'q2', titulo: 'Clip B', descripcion: 'Misma apertura exacta para ambos clips', programadoPara: t2, estado: 'PROGRAMADO' },
+      ],
+      -4
+    );
+    assert.equal(queueAudit.queued_count, 2);
+    assert.equal(queueAudit.exact_round_minute_count, 2);
+    assert.equal(queueAudit.too_close_under_3h_count, 1);
+    assert.equal(queueAudit.repeated_opening_count, 1);
+    assert.equal(queueAudit.queue_health, 'NEEDS_JITTER_OR_EDIT');
+
+    // Verificar que el auditor pivota automáticamente de HOOK cuando el lote anterior en HOOK tuvo REGRESSED_PIVOT
+    const factsWithRegression = precomputeSampleFacts(
+      cohort,
+      cohort,
+      null,
+      null,
+      null,
+      new Date(),
+      { cycleDate: '2026-12-20', p50: 18000, variableAxis: 'HOOK' },
+      [{ id: 'q1', titulo: 'Clip A', descripcion: 'Texto', programadoPara: t1, estado: 'PROGRAMADO' }]
+    );
+    const fullFallback = buildDeterministicFallbackAudit(
+      {
+        accountHandle: 'pivot_acc',
+        recentVideos: cohort,
+        historicalSnapshots: cohort,
+        anomalies: [],
+        bestEvidence: null,
+        worstEvidence: null,
+      },
+      factsWithRegression
+    );
+    assert.notEqual(fullFallback.batch_plan.single_variable_test.variable_axis, 'HOOK');
+    assert.ok(fullFallback.batch_plan.account_stage);
+    assert.ok(fullFallback.batch_plan.decision_rules);
+    assert.ok(fullFallback.batch_plan.piece_recipe && fullFallback.batch_plan.piece_recipe.length >= 2);
+    assert.equal(fullFallback.batch_plan.batch_memory?.verdict, 'REGRESSED_PIVOT');
+    assert.equal(fullFallback.batch_plan.scheduled_queue_audit?.queued_count, 1);
   });
 });

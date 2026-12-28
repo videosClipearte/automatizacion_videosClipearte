@@ -3,7 +3,7 @@
 // Módulo de Estimación de Vistas (en rango de percentiles P25–P50–P75–P90) y Optimización de Lotes (IA).
 // Se renderiza directamente DENTRO de Monitor del Scraper, justo debajo de los 5 reels.
 
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import {
   Sparkles,
   ShieldCheck,
@@ -21,10 +21,16 @@ import {
   Wand2,
   Gauge,
   Repeat,
+  Target,
+  OctagonAlert,
+  History,
+  CalendarClock,
+  LayoutList,
 } from 'lucide-react';
 import { Account, useAppStore } from '@/store/useAppStore';
 import { assembleDescriptionWithCampaignHashtags } from '@/lib/services/geminiService';
 import { formatViews } from '@/lib/utils';
+import { auditUpcomingScheduledQueue } from '@/lib/monid/anomalyEngine';
 import type {
   MonidQuotaSnapshot,
   NicheBenchmarkReport,
@@ -62,9 +68,10 @@ export function MonidGrowthPanel({
   const [maxPaidSpendInput, setMaxPaidSpendInput] = useState('0.05');
   const [runningNiche, setRunningNiche] = useState(false);
 
-  // Aplicación controlada al próximo borrador/programado
+  // Aplicación controlada al próximo borrador/programado y Jitter humano a la cola
   const [confirmManualReviewOverride, setConfirmManualReviewOverride] = useState(false);
   const [applyingDraft, setApplyingDraft] = useState(false);
+  const [applyingJitter, setApplyingJitter] = useState(false);
 
   const cuentaId = account?.id || '';
   const isTikTok = (account?.plataforma || '').toLowerCase() === 'tiktok';
@@ -193,14 +200,72 @@ export function MonidGrowthPanel({
     }
   };
 
-  const nextEditableVideo = videos
-    .filter(
-      (v) =>
-        v.cuenta_id === cuentaId &&
-        (v.estado === 'BORRADOR' || v.estado === 'PROGRAMADO') &&
-        new Date(v.programado_para).getTime() >= Date.now() - 3_600_000
-    )
-    .sort((a, b) => new Date(a.programado_para).getTime() - new Date(b.programado_para).getTime())[0];
+  const upcomingQueueVideos = useMemo(() => {
+    const cutoff = Date.now() - 3_600_000;
+    return videos
+      .filter(
+        (v) =>
+          v.cuenta_id === cuentaId &&
+          (v.estado === 'BORRADOR' || v.estado === 'PROGRAMADO') &&
+          new Date(v.programado_para).getTime() >= cutoff
+      )
+      .sort((a, b) => new Date(a.programado_para).getTime() - new Date(b.programado_para).getTime());
+  }, [videos, cuentaId]);
+
+  const nextEditableVideo = upcomingQueueVideos[0];
+
+  // Auditoría reactiva en vivo de la cola futura ya programada en el calendario (0 llamadas a Monid)
+  const liveQueueAudit = useMemo(() => {
+    return auditUpcomingScheduledQueue(
+      upcomingQueueVideos.map((v) => ({
+        id: v.id,
+        titulo: v.titulo,
+        descripcion: v.descripcion_aprobada_ia || '',
+        programadoPara: new Date(v.programado_para).toISOString(),
+        estado: v.estado,
+      })),
+      -4
+    );
+  }, [upcomingQueueVideos]);
+
+  const handleApplyHumanJitterToQueue = async () => {
+    if (upcomingQueueVideos.length === 0) return;
+    setApplyingJitter(true);
+    try {
+      const jitterOffsetsMin = [13, -17, 22, -11, 19, -23, 16, -14, 27, -19];
+      let adjustedCount = 0;
+      const nowPlus5Min = Date.now() + 5 * 60_000;
+
+      for (let i = 0; i < upcomingQueueVideos.length; i++) {
+        const v = upcomingQueueVideos[i];
+        const ts = new Date(v.programado_para).getTime();
+        const shiftedUtc4 = new Date(ts - 4 * 3_600_000);
+        const min = shiftedUtc4.getUTCMinutes();
+        const isRoundMin = min === 0 || min === 30 || min === 1 || min === 59 || min === 29 || min === 31;
+        if (!isRoundMin) continue;
+
+        const offsetMin = jitterOffsetsMin[i % jitterOffsetsMin.length];
+        let candidateTs = ts + offsetMin * 60_000;
+        if (candidateTs < nowPlus5Min) {
+          candidateTs = ts + Math.abs(offsetMin) * 60_000;
+        }
+        await updateVideo(v.id, { programado_para: new Date(candidateTs) });
+        adjustedCount++;
+      }
+
+      setFeedback({
+        ok: true,
+        msg:
+          adjustedCount > 0
+            ? `Jitter humano aplicado a ${adjustedCount} publicación(es) en cola para eliminar minutos rígidos (:00 / :30).`
+            : 'Todos los videos en cola ya tienen minutos orgánicos.',
+      });
+    } catch (err: any) {
+      setFeedback({ ok: false, msg: `Error aplicando jitter a la cola: ${err?.message}` });
+    } finally {
+      setApplyingJitter(false);
+    }
+  };
 
   const handleApplyToNextDraft = async () => {
     if (!audit || !nextEditableVideo || !account) return;
@@ -829,8 +894,8 @@ export function MonidGrowthPanel({
             </div>
           )}
 
-          {/* 4. PLAN DEL SIGUIENTE LOTE (1 Variable por Lote de 6–10 Piezas) */}
-          <div className="p-4 rounded-2xl bg-orange-500/[0.05] border border-orange-500/25 space-y-3">
+          {/* 4. PLAN DEL SIGUIENTE LOTE (1 Variable por Lote de 6–10 Piezas + 5 Perspectivas Estratégicas) */}
+          <div className="p-4 rounded-2xl bg-orange-500/[0.05] border border-orange-500/25 space-y-3.5">
             <div className="flex items-center justify-between flex-wrap gap-2">
               <span className="text-[11px] font-bold uppercase tracking-wider text-orange-300">
                 4. Plan del Siguiente Lote ({audit.batch_plan?.batch_size_pieces || 6} piezas · 1 Sola Variable Aislada)
@@ -840,6 +905,62 @@ export function MonidGrowthPanel({
               </span>
             </div>
 
+            {/* 4.A — Diagnóstico de Etapa de la Cuenta + Memoria entre Lotes */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+              {audit.batch_plan?.account_stage && (
+                <div className="p-3 rounded-xl bg-black/40 border border-orange-500/25 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-orange-300 flex items-center gap-1">
+                      <Target size={12} /> Etapa y Misión Estratégica del Lote
+                    </span>
+                    <span
+                      className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
+                        audit.batch_plan.account_stage.stage === 'SCALE_OUTLIERS'
+                          ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                          : audit.batch_plan.account_stage.stage === 'STABILIZE_CONSISTENCY'
+                          ? 'bg-cyan-500/15 border-cyan-500/35 text-cyan-300'
+                          : 'bg-amber-500/15 border-amber-500/35 text-amber-300'
+                      }`}
+                    >
+                      {audit.batch_plan.account_stage.stage_label}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-zinc-200 leading-relaxed">
+                    {audit.batch_plan.account_stage.strategic_mission}
+                  </p>
+                </div>
+              )}
+
+              {audit.batch_plan?.batch_memory && (
+                <div className="p-3 rounded-xl bg-black/40 border border-white/10 space-y-1.5">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-violet-300 flex items-center gap-1">
+                      <History size={12} /> Memoria: Lote Anterior vs. Actual
+                    </span>
+                    <span
+                      className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold border ${
+                        audit.batch_plan.batch_memory.verdict === 'IMPROVED_CONSOLIDATE'
+                          ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                          : audit.batch_plan.batch_memory.verdict === 'REGRESSED_PIVOT'
+                          ? 'bg-rose-500/15 border-rose-500/35 text-rose-300'
+                          : 'bg-white/5 border-white/15 text-zinc-300'
+                      }`}
+                    >
+                      {audit.batch_plan.batch_memory.p50_delta_pct !== null
+                        ? `${audit.batch_plan.batch_memory.p50_delta_pct >= 0 ? '+' : ''}${
+                            audit.batch_plan.batch_memory.p50_delta_pct
+                          }% P50`
+                        : 'BASE INICIAL'}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-zinc-300 leading-relaxed">
+                    {audit.batch_plan.batch_memory.learning_summary}
+                  </p>
+                </div>
+              )}
+            </div>
+
+            {/* 4.B — Mantener Constante vs. Única Variable a Modificar */}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
               <div className="p-3 rounded-xl bg-black/35 border border-white/10 space-y-1.5">
                 <p className="text-xs font-bold text-zinc-200">
@@ -867,6 +988,129 @@ export function MonidGrowthPanel({
                   </p>
                 )}
               </div>
+            </div>
+
+            {/* 4.C — Meta Numérica de Éxito (72h) y Regla de Aborto / Kill-Switch (24h) */}
+            {audit.batch_plan?.decision_rules && (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div className="p-3 rounded-xl bg-emerald-500/[0.06] border border-emerald-500/25 space-y-1">
+                  <p className="text-[11px] font-bold text-emerald-300 flex items-center gap-1.5">
+                    <CheckCircle2 size={12} /> Condición de Victoria del Lote (72h)
+                  </p>
+                  <p className="text-[11px] text-zinc-200 leading-relaxed">
+                    {audit.batch_plan.decision_rules.win_target_72h}
+                  </p>
+                </div>
+                <div className="p-3 rounded-xl bg-rose-500/[0.06] border border-rose-500/25 space-y-1">
+                  <p className="text-[11px] font-bold text-rose-300 flex items-center gap-1.5">
+                    <OctagonAlert size={12} /> Kill-Switch / Regla de Aborto (24h)
+                  </p>
+                  <p className="text-[11px] text-zinc-200 leading-relaxed">
+                    {audit.batch_plan.decision_rules.kill_switch_24h}
+                  </p>
+                </div>
+              </div>
+            )}
+
+            {/* 4.D — Composición Interna del Lote (Receta exacta de las 6–10 piezas) */}
+            {audit.batch_plan?.piece_recipe && audit.batch_plan.piece_recipe.length > 0 && (
+              <div className="p-3 rounded-xl bg-black/35 border border-white/10 space-y-2">
+                <p className="text-[11px] font-bold text-cyan-300 flex items-center gap-1.5">
+                  <LayoutList size={13} /> Composición Interna del Lote (Receta de Producción)
+                </p>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+                  {audit.batch_plan.piece_recipe.map((slot, idx) => (
+                    <div
+                      key={`${slot.slot_label}_${idx}`}
+                      className="p-2.5 rounded-xl bg-white/[0.02] border border-white/10 space-y-1"
+                    >
+                      <div className="flex items-center justify-between gap-1.5">
+                        <span className="text-[11px] font-bold text-white">
+                          {slot.slot_label} ({slot.count})
+                        </span>
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-[9px] font-mono font-bold ${
+                            slot.role === 'REPACKAGE_RESCUE'
+                              ? 'bg-cyan-500/20 text-cyan-300'
+                              : slot.role === 'WINNER_EXPLOIT'
+                              ? 'bg-emerald-500/20 text-emerald-300'
+                              : 'bg-violet-500/20 text-violet-300'
+                          }`}
+                        >
+                          {slot.role === 'REPACKAGE_RESCUE'
+                            ? 'RE-EMPAQUE'
+                            : slot.role === 'WINNER_EXPLOIT'
+                            ? 'EXPLOTAR GANADOR'
+                            : 'EXPLORAR'}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-zinc-300 leading-snug">
+                        {slot.execution_brief}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* 4.E — Auditoría en Vivo de la Cola Futura que YA tienes Programada en el Calendario */}
+            <div
+              className={`p-3 rounded-xl border space-y-2 ${
+                liveQueueAudit.queue_health === 'NEEDS_JITTER_OR_EDIT'
+                  ? 'bg-amber-500/[0.07] border-amber-500/30'
+                  : liveQueueAudit.queue_health === 'CLEAN'
+                  ? 'bg-emerald-500/[0.05] border-emerald-500/25'
+                  : 'bg-black/30 border-white/10'
+              }`}
+            >
+              <div className="flex items-center justify-between flex-wrap gap-2">
+                <span className="text-[11px] font-bold text-white flex items-center gap-1.5">
+                  <CalendarClock size={13} className="text-orange-300" />
+                  Auditoría de tu Cola Futura en Calendario ({liveQueueAudit.queued_count} en cola)
+                </span>
+
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span
+                    className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
+                      liveQueueAudit.queue_health === 'CLEAN'
+                        ? 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300'
+                        : liveQueueAudit.queue_health === 'NEEDS_JITTER_OR_EDIT'
+                        ? 'bg-amber-500/15 border-amber-500/35 text-amber-300'
+                        : 'bg-white/5 border-white/15 text-zinc-400'
+                    }`}
+                  >
+                    {liveQueueAudit.queue_health === 'CLEAN'
+                      ? 'COLA ORGÁNICA'
+                      : liveQueueAudit.queue_health === 'NEEDS_JITTER_OR_EDIT'
+                      ? 'AJUSTAR HORARIOS / COPY'
+                      : 'COLA VACÍA'}
+                  </span>
+
+                  {liveQueueAudit.exact_round_minute_count > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleApplyHumanJitterToQueue}
+                      disabled={applyingJitter}
+                      className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 text-[10px] font-bold transition-all disabled:opacity-50"
+                    >
+                      {applyingJitter ? (
+                        <Loader2 size={11} className="animate-spin" />
+                      ) : (
+                        <RefreshCw size={11} />
+                      )}
+                      <span>
+                        Humanizar {liveQueueAudit.exact_round_minute_count} horario(s) :00/:30 (Jitter)
+                      </span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <ul className="list-disc list-inside text-[11px] text-zinc-200 space-y-0.5">
+                {liveQueueAudit.findings.map((f, idx) => (
+                  <li key={idx}>{f}</li>
+                ))}
+              </ul>
             </div>
 
             {/* Checklist de Empaque previo al Upload */}

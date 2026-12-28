@@ -2,8 +2,12 @@
 import { getSupabase } from '@/lib/supabase';
 import { loadAppConfig } from '@/lib/services/appConfigService';
 import { extractTikTokVideoId } from '@/lib/services/publicationConfirmationService';
-import { runGrowthAiAudit, type VideoDeepEvidence } from './aiGrowthAuditor';
-import { applyMonotonicViewsUpdate, evaluateAccountAnomalies } from './anomalyEngine';
+import { runGrowthAiAudit, type PreviousBatchReference, type VideoDeepEvidence } from './aiGrowthAuditor';
+import {
+  applyMonotonicViewsUpdate,
+  evaluateAccountAnomalies,
+  type QueuedPublicationCandidate,
+} from './anomalyEngine';
 import { MonidClient } from './monidClient';
 import { getUtcDayAndHour } from './monidPolicies';
 import {
@@ -640,6 +644,53 @@ export async function runAccountGrowthCycle(params: {
         : null;
     }
 
+    // Leer reporte previo (memoria entre lotes) y cola futura ya programada en Supabase (0 llamadas a Monid)
+    const prevStoredReport = await storage.getLatestAuditReport(params.cuentaId).catch(() => null);
+    let previousBatch: PreviousBatchReference | null = null;
+    if (prevStoredReport) {
+      const prevP50 =
+        prevStoredReport.cohort_stats?.percentiles?.p50 ??
+        prevStoredReport.observed_facts?.median_views ??
+        null;
+      // Solo comparar como "lote anterior" si proviene de una fecha previa o si la mediana P50 cambió realmente
+      if (
+        prevStoredReport.cycleDate !== utcDay ||
+        (typeof prevP50 === 'number' && prevP50 !== anomalyEval.percentiles.p50)
+      ) {
+        previousBatch = {
+          cycleDate: prevStoredReport.cycleDate,
+          p50: prevP50,
+          variableAxis:
+            prevStoredReport.batch_plan?.single_variable_test?.variable_axis ||
+            prevStoredReport.next_batch_adjustments?.[0]?.area ||
+            'HOOK',
+        };
+      }
+    }
+
+    let upcomingScheduledQueue: QueuedPublicationCandidate[] = [];
+    try {
+      const db = getSupabase();
+      const oneHourAgoIso = new Date(now.getTime() - 3_600_000).toISOString();
+      const { data: futurePubs } = await db
+        .from('publicaciones')
+        .select('id, titulo, descripcion_aprobada_ia, programado_para, estado')
+        .eq('cuenta_id', params.cuentaId)
+        .in('estado', ['PROGRAMADO', 'BORRADOR'])
+        .gte('programado_para', oneHourAgoIso)
+        .order('programado_para', { ascending: true })
+        .limit(15);
+      if (Array.isArray(futurePubs)) {
+        upcomingScheduledQueue = futurePubs.map((fp: any) => ({
+          id: String(fp.id),
+          titulo: String(fp.titulo || ''),
+          descripcion: String(fp.descripcion_aprobada_ia || ''),
+          programadoPara: String(fp.programado_para || ''),
+          estado: String(fp.estado || 'PROGRAMADO'),
+        }));
+      }
+    } catch {}
+
     const aiRes = await runGrowthAiAudit({
       accountHandle: cleanHandle,
       recentVideos: analysisCohort20,
@@ -651,6 +702,8 @@ export async function runAccountGrowthCycle(params: {
         searchResults.length > 0
           ? { queryUsed: derivedTopicQuery, results: searchResults }
           : null,
+      previousBatch,
+      upcomingScheduledQueue,
       hasPrivateTelemetry: false,
       geminiApiKey,
       geminiModel,
