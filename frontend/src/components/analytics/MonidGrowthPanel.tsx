@@ -26,6 +26,7 @@ import {
   History,
   CalendarClock,
   LayoutList,
+  ExternalLink,
 } from 'lucide-react';
 import { Account, useAppStore } from '@/store/useAppStore';
 import { assembleDescriptionWithCampaignHashtags } from '@/lib/services/geminiService';
@@ -797,36 +798,61 @@ export function MonidGrowthPanel({
                     </tr>
                   </thead>
                   <tbody>
-                    {audit.velocity_signals.map((sig) => (
-                      <tr
-                        key={sig.tiktok_video_id}
-                        className="border-b border-white/5 hover:bg-white/[0.02]"
-                      >
-                        <td className="px-3 py-2.5 max-w-[230px]">
-                          <p className="font-semibold text-white truncate">
-                            {sig.topic_or_title}
-                          </p>
-                          <p className="text-[10px] text-zinc-500 font-mono">
-                            {sig.velocity_vs_cohort}
-                          </p>
-                        </td>
-                        <td className="px-3 py-2.5 font-mono text-[11px] text-zinc-300 whitespace-nowrap">
-                          {sig.age_window}{' '}
-                          <span className="text-zinc-500">({sig.age_hours}h)</span>
-                        </td>
-                        <td className="px-3 py-2.5 text-right font-mono whitespace-nowrap">
-                          <span className="font-bold text-white">{formatViews(sig.views)}</span>
-                          <span className="text-[10px] text-orange-300 block">
-                            {sig.views_per_hour}/h
-                          </span>
-                        </td>
-                        <td className="px-3 py-2.5 text-right font-mono text-[11px] text-zinc-300 whitespace-nowrap">
-                          {sig.engagement_rate_pct}% · {sig.comment_to_view_pct}% ·{' '}
-                          {sig.share_to_view_pct}%
-                        </td>
-                        <td className="px-3 py-2.5">{statusPill(sig.status)}</td>
-                      </tr>
-                    ))}
+                    {audit.velocity_signals.map((sig) => {
+                      const cleanHandle = (account?.username || '').replace(/^@/, '').trim();
+                      const isRealTikTokId = /^\d{15,22}$/.test(String(sig.tiktok_video_id || ''));
+                      const isDryFixture = String(sig.tiktok_video_id || '').startsWith('7490000000000000');
+                      const videoUrl =
+                        !isDryFixture && isRealTikTokId && cleanHandle
+                          ? `https://www.tiktok.com/@${cleanHandle}/video/${sig.tiktok_video_id}`
+                          : null;
+
+                      return (
+                        <tr
+                          key={sig.tiktok_video_id}
+                          className="border-b border-white/5 hover:bg-white/[0.04] transition-colors"
+                        >
+                          <td className="px-3 py-2.5 max-w-[230px]">
+                            {videoUrl ? (
+                              <a
+                                href={videoUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="font-semibold text-white hover:text-orange-300 transition-colors inline-flex items-center gap-1 max-w-full group"
+                                title="Abrir video en TikTok"
+                              >
+                                <span className="truncate group-hover:underline">
+                                  {sig.topic_or_title}
+                                </span>
+                                <ExternalLink size={11} className="shrink-0 text-orange-400/80 group-hover:text-orange-300" />
+                              </a>
+                            ) : (
+                              <p className="font-semibold text-white truncate">
+                                {sig.topic_or_title}
+                              </p>
+                            )}
+                            <p className="text-[10px] text-zinc-500 font-mono">
+                              {sig.velocity_vs_cohort}
+                            </p>
+                          </td>
+                          <td className="px-3 py-2.5 font-mono text-[11px] text-zinc-300 whitespace-nowrap">
+                            {sig.age_window}{' '}
+                            <span className="text-zinc-500">({sig.age_hours}h)</span>
+                          </td>
+                          <td className="px-3 py-2.5 text-right font-mono whitespace-nowrap">
+                            <span className="font-bold text-white">{formatViews(sig.views)}</span>
+                            <span className="text-[10px] text-orange-300 block">
+                              {sig.views_per_hour}/h
+                            </span>
+                          </td>
+                          <td className="px-3 py-2.5 text-right font-mono text-[11px] text-zinc-300 whitespace-nowrap">
+                            {sig.engagement_rate_pct}% · {sig.comment_to_view_pct}% ·{' '}
+                            {sig.share_to_view_pct}%
+                          </td>
+                          <td className="px-3 py-2.5">{statusPill(sig.status)}</td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
