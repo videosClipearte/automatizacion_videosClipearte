@@ -13,6 +13,7 @@ import {
   computePostingCadenceAndRobotRisk,
   diagnoseAccountStage,
   evaluateAccountAnomalies,
+  resolveTikTokPublishTimestampMs,
 } from '../anomalyEngine';
 import {
   buildDeterministicFallbackAudit,
@@ -241,6 +242,18 @@ describe('Estimación en Percentiles (P25–P90), Velocidad y Optimización de L
     const burstAudit = computePostingCadenceAndRobotRisk(burstVideos, -4);
     assert.equal(burstAudit.burst_count_under_2h, 1);
     assert.notEqual(burstAudit.robot_like_risk_level, 'low');
+
+    // Decodificación exacta de Snowflake ID de TikTok cuando publishedAt viene null
+    const baseSec = Math.floor(Date.UTC(2026, 11, 15, 16, 0, 0) / 1000);
+    const makeSnowflake = (sec: number) => String((BigInt(sec) << BigInt(32)) + BigInt(12345));
+    const snowflakeVideos: VideoSnapshotRecord[] = [0, 1, 2, 3].map((i) => ({
+      ...makeSnap(makeSnowflake(baseSec + i * 12 * 3600), 9000, 24),
+      publishedAt: null,
+    }));
+    assert.ok(resolveTikTokPublishTimestampMs(snowflakeVideos[0]) !== null);
+    const sfAudit = computePostingCadenceAndRobotRisk(snowflakeVideos, -4);
+    assert.equal(sfAudit.analyzed_posts, 4);
+    assert.equal(sfAudit.median_gap_hours, 12);
   });
 
   it('6. Calcula las 5 perspectivas estratégicas del Plan del Siguiente Lote (Etapa, Kill-Switch, Receta, Memoria con pivote y Cola futura)', () => {

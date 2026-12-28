@@ -689,13 +689,42 @@ export class MonidClient {
       item?.author?.uniqueId || item?.author?.username || item?.username || fallbackHandle
     ).replace(/^@/, '');
     const stats = item?.stats || item?.statistics || item?.statsV2 || {};
-    const createTs = item?.createTime ?? item?.create_time ?? item?.published_at ?? null;
+    const createTs =
+      item?.createTime ??
+      item?.create_time ??
+      item?.createdAt ??
+      item?.created_at ??
+      item?.publishedAt ??
+      item?.published_at ??
+      item?.publishTime ??
+      item?.publish_time ??
+      item?.timestamp ??
+      item?.date ??
+      item?.video?.createTime ??
+      null;
     let publishedAt: string | null = null;
     if (typeof createTs === 'number' && createTs > 0) {
       publishedAt = new Date(createTs > 1e12 ? createTs : createTs * 1000).toISOString();
-    } else if (typeof createTs === 'string' && createTs) {
-      const d = new Date(createTs);
-      if (!isNaN(d.getTime())) publishedAt = d.toISOString();
+    } else if (typeof createTs === 'string' && createTs.trim()) {
+      const asNum = Number(createTs.trim());
+      if (!isNaN(asNum) && asNum > 1e9) {
+        publishedAt = new Date(asNum > 1e12 ? asNum : asNum * 1000).toISOString();
+      } else {
+        const d = new Date(createTs.trim());
+        if (!isNaN(d.getTime())) publishedAt = d.toISOString();
+      }
+    }
+
+    // Fallback exacto al segundo para TikTok: los 32 bits superiores del Snowflake ID son el Unix timestamp
+    if (!publishedAt && /^\d{15,22}$/.test(id)) {
+      try {
+        const unixSec = Number(BigInt(id) >> BigInt(32));
+        const minValidSec = 1451606400; // 2016-01-01
+        const maxValidSec = Math.floor(Date.now() / 1000) + 86400;
+        if (unixSec >= minValidSec && unixSec <= maxValidSec) {
+          publishedAt = new Date(unixSec * 1000).toISOString();
+        }
+      } catch {}
     }
 
     const rawUrl = String(

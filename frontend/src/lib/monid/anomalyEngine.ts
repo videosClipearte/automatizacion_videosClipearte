@@ -174,9 +174,12 @@ export function buildVelocityAndTractionSignals(params: {
 
     const strippedText = v.caption.replace(/#[\p{L}\p{N}_]+/gu, '').trim();
     const firstTag = v.caption.match(/#[\p{L}\p{N}_]+/u)?.[0];
-    const cleanDate = v.publishedAt
-      ? new Date(v.publishedAt).toLocaleDateString('es-ES', { day: '2-digit', month: '2-digit' })
-      : '';
+  const cleanDate = (() => {
+      const ts = resolveTikTokPublishTimestampMs(v);
+      return ts !== null
+        ? new Date(ts).toLocaleDateString('es-ES', { day: '2-digit', month: '2-digit' })
+        : '';
+    })();
     const cleanTopic =
       strippedText.slice(0, 64) ||
       (firstTag ? `${firstTag}${cleanDate ? ` (${cleanDate})` : ''}` : '') ||
@@ -210,6 +213,33 @@ export interface AnomalyEvaluationSummary {
 }
 
 /**
+ * Resuelve el timestamp real de publicación de un video TikTok.
+ * Si `publishedAt` viene nulo o inválido desde el API/BD, decodifica los 32 bits superiores
+ * del Snowflake ID de TikTok (`BigInt(id) >> 32n`), que contienen la fecha exacta al segundo.
+ */
+export function resolveTikTokPublishTimestampMs(video: {
+  tiktokVideoId?: string;
+  publishedAt?: string | null;
+}): number | null {
+  if (video.publishedAt) {
+    const parsed = new Date(video.publishedAt).getTime();
+    if (!isNaN(parsed) && parsed > 0) return parsed;
+  }
+  const cleanId = String(video.tiktokVideoId || '').trim();
+  if (/^\d{15,22}$/.test(cleanId)) {
+    try {
+      const unixSec = Number(BigInt(cleanId) >> BigInt(32));
+      const minValidSec = 1451606400; // 2016-01-01
+      const maxValidSec = Math.floor(Date.now() / 1000) + 86400;
+      if (unixSec >= minValidSec && unixSec <= maxValidSec) {
+        return unixSec * 1000;
+      }
+    } catch {}
+  }
+  return null;
+}
+
+/**
  * Analiza la frecuencia exacta de publicación entre videos consecutivos y detecta señales
  * de riesgo de penalización por actividad similar a un robot (100% local, 0 llamadas a Monid).
  */
@@ -218,11 +248,11 @@ export function computePostingCadenceAndRobotRisk(
   tzOffsetHours = -4
 ): CadenceAudit {
   const dated = videos
-    .filter((v) => v.publishedAt && !isNaN(new Date(v.publishedAt).getTime()))
-    .map((v) => ({
-      video: v,
-      ts: new Date(v.publishedAt!).getTime(),
-    }))
+    .map((v) => {
+      const ts = resolveTikTokPublishTimestampMs(v);
+      return ts !== null ? { video: v, ts } : null;
+    })
+    .filter((x): x is { video: VideoSnapshotRecord; ts: number } => x !== null)
     .sort((a, b) => b.ts - a.ts);
 
   // Detectar captions casi idénticos (plantilla rígida tipo bot)
