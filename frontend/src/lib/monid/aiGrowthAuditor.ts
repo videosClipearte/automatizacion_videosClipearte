@@ -603,10 +603,10 @@ export function buildDeterministicFallbackAudit(
 
   const bestCaptionOpening =
     best?.caption?.replace(/#[\p{L}\p{N}_]+/gu, '').trim().slice(0, 90) ||
-    (best ? `Clip ${best.tiktokVideoId.slice(-6)} (${best.durationSec || 24}s)` : 'N/A');
+    (best ? `video ganador (${best.views.toLocaleString()} vistas, ${best.durationSec || 24}s)` : 'sin video');
   const worstCaptionOpening =
     worst?.caption?.replace(/#[\p{L}\p{N}_]+/gu, '').trim().slice(0, 90) ||
-    (worst ? `Clip ${worst.tiktokVideoId.slice(-6)} (${worst.durationSec || 24}s)` : 'N/A');
+    (worst ? `video con menor alcance (${worst.views.toLocaleString()} vistas, ${worst.durationSec || 24}s)` : 'sin video');
 
   const bestSig = best
     ? facts.velocitySignals.find((s) => s.tiktok_video_id === best.tiktokVideoId)
@@ -676,7 +676,8 @@ export function buildDeterministicFallbackAudit(
   let recommendedHookModel =
     bestHookRaw && bestHookRaw.length >= 12
       ? bestHookRaw.slice(0, 95)
-      : bestCaptionOpening;
+      : best?.caption?.replace(/#[\p{L}\p{N}_]+/gu, '').trim().slice(0, 90) ||
+        'Entrar directo con la idea principal en el primer segundo (sin saludo)';
 
   const hasClearDurationGap = Boolean(
     best &&
@@ -750,13 +751,22 @@ export function buildDeterministicFallbackAudit(
     'Conservar los hashtags obligatorios de campaña fijos para aislar el resultado experimental.',
   ];
 
+  const bottleneckSummary =
+    singleAxis === 'PACKAGING_SAFE_ZONE'
+      ? 'problemas de lectura/texto tapado en pantalla reportados en comentarios'
+      : singleAxis === 'TOPIC_ANGLE' && facts.nicheDemandSignal.demand_verdict === 'cold_topic'
+      ? `baja demanda actual en el tema/hashtag "${facts.nicheDemandSignal.query_used}" (tema frío)`
+      : singleAxis === 'TOPIC_ANGLE'
+      ? `repetición de copys/ángulos (${facts.cadenceAudit.repeated_caption_ratio_pct}% similares)`
+      : singleAxis === 'DURATION' && best && worst
+      ? `brecha clara de duración (${best.durationSec}s en el ganador vs ${worst.durationSec}s en el extremo bajo)`
+      : singleAxis === 'CTA'
+      ? `baja interacción relativa (${facts.medianEngagementPct}% engagement vs meta 4–8%)`
+      : 'diferencia de velocidad en las primeras horas (los mejores videos despegan más rápido)';
+
   return enforceEpistemicGuardrails(
     {
-      executive_verdict: `Pronóstico esperado para el próximo clip (ventana 72h): rango P25 ${p.p25.toLocaleString()} – P50 ${p.p50.toLocaleString()} – P75 ${p.p75.toLocaleString()} vistas (techo P90: ${p.p90.toLocaleString()}). En ${facts.sampleSize} reel(s) observados (${outlierCount} outlier_winner, ${repackageCount} repackage_candidate), el cuello de botella principal está en ${
-        facts.hasPackagingFrictionInComments
-          ? 'fricción de empaque/safe-zone reportada en comentarios'
-          : 'la brecha de tracción inicial entre aperturas directas (0-3s) e introducciones genéricas'
-      }.`,
+      executive_verdict: `Pronóstico para el próximo video (72h): rango ${p.p25.toLocaleString()} – ${p.p50.toLocaleString()} – ${p.p75.toLocaleString()} vistas (techo ${p.p90.toLocaleString()}). En ${facts.sampleSize} video(s) analizados (${outlierCount} destacado(s), ${repackageCount} candidato(s) a re-empaque), el cuello de botella principal está en: ${bottleneckSummary}.`,
       confidence: facts.certaintyCap,
       publish_gate: 'needs_review',
       cohort_stats: {

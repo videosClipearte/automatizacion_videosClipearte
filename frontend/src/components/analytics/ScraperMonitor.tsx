@@ -511,10 +511,10 @@ export function ScraperMonitor() {
       return monidLiveReels
         .slice(0, MAX_MONITOR_REELS)
         .map((r, idx) => {
+          const tags = extractHashtags(undefined, r.desc);
           const cleanTitle =
             (r.desc || '').replace(/#[\p{L}\p{N}_]+/gu, '').trim().slice(0, 80) ||
-            `Reel ${r.id.slice(-6)}`;
-          const tags = extractHashtags(undefined, r.desc);
+            (tags.length > 0 ? tags.slice(0, 3).join(' ') : 'Reel publicado en TikTok');
           return {
             id: r.id,
             posicion: idx + 1,

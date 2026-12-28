@@ -172,9 +172,15 @@ export function buildVelocityAndTractionSignals(params: {
         ? `+${velRatioPct}% vs ritmo P50 (${ageWindow})`
         : `${velRatioPct}% vs ritmo P50 (${ageWindow})`;
 
+    const strippedText = v.caption.replace(/#[\p{L}\p{N}_]+/gu, '').trim();
+    const firstTag = v.caption.match(/#[\p{L}\p{N}_]+/u)?.[0];
+    const cleanDate = v.publishedAt
+      ? new Date(v.publishedAt).toLocaleDateString('es-ES', { day: '2-digit', month: '2-digit' })
+      : '';
     const cleanTopic =
-      v.caption.replace(/#[\p{L}\p{N}_]+/gu, '').trim().slice(0, 64) ||
-      `Clip ${v.tiktokVideoId.slice(-6)}`;
+      strippedText.slice(0, 64) ||
+      (firstTag ? `${firstTag}${cleanDate ? ` (${cleanDate})` : ''}` : '') ||
+      `Video ${cleanDate ? `del ${cleanDate}` : 'reciente'}${v.durationSec ? ` · ${v.durationSec}s` : ''}`;
 
     return {
       tiktok_video_id: v.tiktokVideoId,
