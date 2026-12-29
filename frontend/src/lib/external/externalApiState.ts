@@ -19,6 +19,7 @@ export interface ExternalApiConfig {
   silence_telegram_when_active: boolean;
   telegram_grace_minutes: number;
   managed_platforms: string[];
+  default_local_folder: string;
 }
 
 export interface ExternalClaimEntry {
@@ -61,6 +62,7 @@ export const DEFAULT_EXTERNAL_API_CONFIG: ExternalApiConfig = {
   silence_telegram_when_active: false,
   telegram_grace_minutes: 20,
   managed_platforms: ['tiktok', 'instagram', 'facebook'],
+  default_local_folder: '',
 };
 
 export const DEFAULT_EXTERNAL_LOGS_STATE: ExternalApiLogsState = {
@@ -152,6 +154,7 @@ export function normalizeExternalApiConfig(raw?: Partial<ExternalApiConfig> | nu
       Math.min(180, Number(raw?.telegram_grace_minutes ?? DEFAULT_EXTERNAL_API_CONFIG.telegram_grace_minutes) || 20)
     ),
     managed_platforms: managed,
+    default_local_folder: String(raw?.default_local_folder ?? '').trim(),
   };
 }
 

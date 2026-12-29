@@ -49,29 +49,53 @@ export interface ExternalPublicationPayload {
 }
 
 /**
- * Obtiene la mejor ubicación local disponible de un `File`:
- * 1. `file.path` (si la app corre en Electron/Tauri/desktop wrapper).
- * 2. `file.webkitRelativePath` (si el archivo se eligió desde una carpeta).
- * 3. `file.name` (en navegadores web estándar, por seguridad no se expone la ruta completa del disco).
+ * Une una carpeta base local (ej. `C:\Videos\TikTok` o `/Users/x/Videos`) con un nombre de archivo o ruta relativa
+ * preservando el separador de la carpeta base (`\` en Windows, `/` en POSIX).
  */
-export function extractBestLocalPathFromFile(file: {
-  name?: string | null;
-  path?: string | null;
-  webkitRelativePath?: string | null;
-}): { value: string; isFullPath: boolean } {
+export function joinLocalFolderAndFile(folder: string, fileOrRelativePath: string): string {
+  const cleanFolder = folder.trim().replace(/[\\/]+$/, '');
+  const cleanRel = fileOrRelativePath.trim().replace(/^[\\/]+/, '');
+  if (!cleanFolder) return '';
+  if (!cleanRel) return cleanFolder;
+
+  const isWindows = cleanFolder.includes('\\') || /^[a-zA-Z]:/.test(cleanFolder);
+  const sep = isWindows ? '\\' : '/';
+  const normalizedRel = cleanRel.replace(/[\\/]+/g, sep);
+  return `${cleanFolder}${sep}${normalizedRel}`;
+}
+
+/**
+ * Obtiene la ubicación local EXACTA disponible de un `File` sin contaminar con el nombre solo:
+ * 1. `file.path` (si la app corre en Electron/Tauri/desktop wrapper).
+ * 2. `defaultLocalFolder` + (`file.webkitRelativePath` o `file.name`), si el usuario configuró su carpeta base.
+ * 3. Vacío (`''`) en navegadores web estándar sin carpeta base (nunca guarda solo `clip.mp4`).
+ */
+export function extractBestLocalPathFromFile(
+  file: {
+    name?: string | null;
+    path?: string | null;
+    webkitRelativePath?: string | null;
+  },
+  defaultLocalFolder?: string | null
+): { value: string; isFullPath: boolean } {
   const desktopPath = typeof file?.path === 'string' ? file.path.trim() : '';
   if (desktopPath) {
     return { value: desktopPath, isFullPath: true };
   }
 
+  const baseFolder = typeof defaultLocalFolder === 'string' ? defaultLocalFolder.trim() : '';
   const relativePath =
     typeof file?.webkitRelativePath === 'string' ? file.webkitRelativePath.trim() : '';
-  if (relativePath) {
-    return { value: relativePath, isFullPath: false };
+  const fileName = typeof file?.name === 'string' ? file.name.trim() : '';
+
+  if (baseFolder && (relativePath || fileName)) {
+    return {
+      value: joinLocalFolderAndFile(baseFolder, relativePath || fileName),
+      isFullPath: true,
+    };
   }
 
-  const fileName = typeof file?.name === 'string' ? file.name.trim() : '';
-  return { value: fileName, isFullPath: false };
+  return { value: '', isFullPath: false };
 }
 
 /**

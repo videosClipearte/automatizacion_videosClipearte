@@ -123,6 +123,7 @@ export default function IntegrationsPage() {
   const [extSilenceTelegram, setExtSilenceTelegram] = useState(false);
   const [extGraceMinutes, setExtGraceMinutes] = useState(20);
   const [extManagedPlatforms, setExtManagedPlatforms] = useState<string[]>(['tiktok', 'instagram', 'facebook']);
+  const [extDefaultLocalFolder, setExtDefaultLocalFolder] = useState('');
   const [extLogs, setExtLogs] = useState<ExternalApiLogsState>(DEFAULT_EXTERNAL_LOGS_STATE);
   const [savingExtApi, setSavingExtApi] = useState(false);
   const [testingExtApi, setTestingExtApi] = useState(false);
@@ -212,6 +213,7 @@ export default function IntegrationsPage() {
         setExtSilenceTelegram(extCfg.silence_telegram_when_active);
         setExtGraceMinutes(extCfg.telegram_grace_minutes);
         setExtManagedPlatforms(extCfg.managed_platforms);
+        setExtDefaultLocalFolder(extCfg.default_local_folder || '');
         setExtLogs(logs);
       })
       .catch(() => {});
@@ -2310,6 +2312,23 @@ END $$;`;
             </div>
           </div>
 
+          {/* Carpeta base local predeterminada para autocompletar ruta exacta al arrastrar */}
+          <div className="p-3 rounded-xl bg-white/[0.02] border border-white/10 space-y-1.5">
+            <label className="text-xs font-semibold text-zinc-200 block">
+              Carpeta base local predeterminada (`default_local_folder`)
+            </label>
+            <input
+              type="text"
+              value={extDefaultLocalFolder}
+              onChange={(e) => setExtDefaultLocalFolder(e.target.value)}
+              placeholder="Ej: C:\Videos\TikTok"
+              className="w-full px-3 py-2 rounded-lg text-xs bg-[#121111] border border-white/15 focus:border-cyan-500/60 focus:outline-none font-mono text-white placeholder:text-slate-600"
+            />
+            <p className="text-[10px] text-zinc-400">
+              Al arrastrar o seleccionar un video en el calendario, la app combinará esta carpeta con el archivo para guardar la ruta local exacta (ej. `C:\Videos\TikTok\clip_042.mp4`) en lugar de solo el nombre.
+            </p>
+          </div>
+
           {/* Plataformas gestionadas por el bot externo */}
           <div className="p-3 rounded-xl bg-white/[0.02] border border-white/10">
             <p className="text-xs font-semibold text-zinc-200 mb-2">
@@ -2397,7 +2416,11 @@ END $$;`;
                     silence_telegram_when_active: extSilenceTelegram,
                     telegram_grace_minutes: extGraceMinutes,
                     managed_platforms: extManagedPlatforms,
+                    default_local_folder: extDefaultLocalFolder.trim(),
                   });
+                  if (typeof window !== 'undefined') {
+                    localStorage.setItem('autopublish_default_local_folder', extDefaultLocalFolder.trim());
+                  }
                   setExtApiFeedback({
                     success: true,
                     msg: '✅ Configuración de API Externa guardada en Supabase.',
@@ -2432,7 +2455,11 @@ END $$;`;
                     silence_telegram_when_active: extSilenceTelegram,
                     telegram_grace_minutes: extGraceMinutes,
                     managed_platforms: extManagedPlatforms,
+                    default_local_folder: extDefaultLocalFolder.trim(),
                   });
+                  if (typeof window !== 'undefined') {
+                    localStorage.setItem('autopublish_default_local_folder', extDefaultLocalFolder.trim());
+                  }
 
                   const res = await fetch('/api/external/ping?worker_id=panel-integraciones&verbose=true', {
                     headers: {

@@ -52,6 +52,7 @@ import { createNotification } from '@/lib/services/notificationService';
 import { DatePicker } from '@/components/ui/DatePicker';
 import { TimePicker } from '@/components/ui/TimePicker';
 import { extractBestLocalPathFromFile } from '@/lib/external/externalPublicationMapper';
+import { loadExternalApiConfig, saveExternalApiConfig } from '@/lib/external/externalApiState';
 
 // Helpers para normalización y tokens (Verificador Anti-Duplicados)
 function normalizeText(text: string): string {
@@ -150,6 +151,12 @@ function ScheduleModalDialog() {
   const [driveSuccessUrl, setDriveSuccessUrl] = useState<string | null>(null);
   const [manualDriveUrl, setManualDriveUrl] = useState('');
   const [localFilePath, setLocalFilePath] = useState('');
+  const [defaultLocalFolder, setDefaultLocalFolder] = useState<string>(() => {
+    if (typeof window === 'undefined') return '';
+    return localStorage.getItem('autopublish_default_local_folder') || '';
+  });
+  const defaultLocalFolderRef = useRef(defaultLocalFolder);
+  defaultLocalFolderRef.current = defaultLocalFolder;
 
   // Confirmación al cerrar si hay video listo para subir a Drive
   const [showConfirmDiscard, setShowConfirmDiscard] = useState(false);
@@ -246,6 +253,19 @@ function ScheduleModalDialog() {
         intervalHours: Math.max(1, Number(cfg.auto_schedule_interval_hours) || 5),
       });
     });
+    loadExternalApiConfig()
+      .then((extCfg) => {
+        if (!active) return;
+        const folder = (extCfg.default_local_folder || '').trim();
+        if (folder) {
+          setDefaultLocalFolder(folder);
+          defaultLocalFolderRef.current = folder;
+          if (typeof window !== 'undefined') {
+            localStorage.setItem('autopublish_default_local_folder', folder);
+          }
+        }
+      })
+      .catch(() => {});
     return () => {
       active = false;
     };
@@ -429,10 +449,11 @@ function ScheduleModalDialog() {
       setVideoTitle(cleanName);
       setShortTitle('');
       setDebouncedVideoTitle(cleanName);
-      const detectedPath = extractBestLocalPathFromFile(scheduleModalFile as File & { path?: string });
-      if (detectedPath.value) {
-        setLocalFilePath(detectedPath.value);
-      }
+      const detectedPath = extractBestLocalPathFromFile(
+        scheduleModalFile as File & { path?: string },
+        defaultLocalFolderRef.current
+      );
+      setLocalFilePath(detectedPath.value);
       setValue(
         'descripcion',
         `Descubre esta nueva publicación creada para nuestra comunidad. ¡Comenta y comparte! 🔥 #viral #contenido #trending`
@@ -455,10 +476,11 @@ function ScheduleModalDialog() {
       setVideoTitle(cleanName);
       setShortTitle('');
       setDebouncedVideoTitle(cleanName);
-      const detectedPath = extractBestLocalPathFromFile(scheduleModalFile as File & { path?: string });
-      if (detectedPath.value) {
-        setLocalFilePath(detectedPath.value);
-      }
+      const detectedPath = extractBestLocalPathFromFile(
+        scheduleModalFile as File & { path?: string },
+        defaultLocalFolderRef.current
+      );
+      setLocalFilePath(detectedPath.value);
     }
   }, [scheduleModalFile]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -481,10 +503,11 @@ function ScheduleModalDialog() {
         setVideoTitle(cleanName);
         setDebouncedVideoTitle(cleanName);
         setShortTitle('');
-        const detectedPath = extractBestLocalPathFromFile(accepted[0] as File & { path?: string });
-        if (detectedPath.value) {
-          setLocalFilePath(detectedPath.value);
-        }
+        const detectedPath = extractBestLocalPathFromFile(
+          accepted[0] as File & { path?: string },
+          defaultLocalFolderRef.current
+        );
+        setLocalFilePath(detectedPath.value);
         setValue(
           'descripcion',
           `¡Nuevo video listo para romperla en redes! 🚀 #tendencia #viral #creadores`
@@ -1112,10 +1135,11 @@ function ScheduleModalDialog() {
       const cleanName = file.name.replace(/\.[^/.]+$/, '').replace(/[_-]/g, ' ').trim();
       setVideoTitle(cleanName);
       if (!shortTitle) setShortTitle(cleanName);
-      const detectedPath = extractBestLocalPathFromFile(file as File & { path?: string });
-      if (detectedPath.value) {
-        setLocalFilePath(detectedPath.value);
-      }
+      const detectedPath = extractBestLocalPathFromFile(
+        file as File & { path?: string },
+        defaultLocalFolderRef.current
+      );
+      setLocalFilePath(detectedPath.value);
     }
   };
 
@@ -1801,13 +1825,42 @@ function ScheduleModalDialog() {
                   className="w-full rounded-xl px-3 py-2 text-xs text-white border border-white/10 focus:border-cyan-500/60 outline-none bg-[#121111] font-mono transition-colors hover:border-cyan-500/30 placeholder:text-[var(--text-muted)]"
                 />
                 <p className="text-[10px] text-[var(--text-muted)] leading-snug">
-                  Se autocompleta al arrastrar o seleccionar un video. Si usas un programa externo por API, buscará primero esta ruta exacta; si está vacía o no existe, buscará por nombre de archivo en su carpeta base y luego en Google Drive.
+                  Se llena automáticamente solo con la ruta completa real (nunca solo el nombre). Para que el navegador la arme al arrastrar o elegir un video, guarda tu carpeta base abajo una sola vez.
                 </p>
-                {localFilePath.trim() && !/[\\/]/.test(localFilePath.trim()) && (
-                  <p className="text-[10px] text-amber-300/90 leading-snug">
-                    ℹ️ El navegador solo entrega el nombre del archivo (<span className="font-mono">{localFilePath.trim()}</span>) por seguridad; si quieres usar una ruta exacta distinta a la carpeta base del bot, pega la carpeta delante (ej. <span className="font-mono">C:\Videos\{localFilePath.trim()}</span>).
-                  </p>
-                )}
+                <div className="pt-1.5 border-t border-white/5 space-y-1">
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="text"
+                      value={defaultLocalFolder}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setDefaultLocalFolder(val);
+                        defaultLocalFolderRef.current = val;
+                        if (typeof window !== 'undefined') {
+                          localStorage.setItem('autopublish_default_local_folder', val.trim());
+                        }
+                        if (videoFile) {
+                          const next = extractBestLocalPathFromFile(
+                            videoFile as File & { path?: string },
+                            val
+                          );
+                          setLocalFilePath(next.value);
+                        }
+                      }}
+                      onBlur={() => {
+                        saveExternalApiConfig({ default_local_folder: defaultLocalFolder.trim() }).catch(() => {});
+                      }}
+                      placeholder="Carpeta base (ej: C:\Videos\TikTok)"
+                      className="flex-1 rounded-lg px-2.5 py-1.5 text-[11px] text-cyan-200 border border-cyan-500/25 focus:border-cyan-400/60 outline-none bg-[#121111] font-mono placeholder:text-[var(--text-muted)]"
+                    />
+                    <span className="text-[9px] text-zinc-400 shrink-0">Carpeta base</span>
+                  </div>
+                  {videoFile && !localFilePath.trim() && (
+                    <p className="text-[10px] text-amber-300/90 leading-snug">
+                      ⚠️ Los navegadores web no entregan la ruta del disco por seguridad. Escribe arriba tu carpeta (ej. <span className="font-mono">C:\Videos\TikTok</span>) y se completará <span className="font-mono">...\{videoFile.name}</span> automáticamente en este y futuros videos.
+                    </p>
+                  )}
+                </div>
               </div>
 
               {/* Account + Campaign */}

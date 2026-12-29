@@ -397,7 +397,7 @@ test('Convivencia Telegram: silencia dentro de ventana de gracia si el bot tiene
   assert.equal(formatExternalScheduleInfo('2026-12-29T19:58:00.000Z', now).vencida, true);
 });
 
-test('extractBestLocalPathFromFile: prioriza path de escritorio, luego webkitRelativePath y luego name', () => {
+test('extractBestLocalPathFromFile: usa path real o defaultLocalFolder y nunca guarda solo el nombre', () => {
   assert.deepEqual(
     extractBestLocalPathFromFile({
       name: 'clip_042.mp4',
@@ -407,16 +407,24 @@ test('extractBestLocalPathFromFile: prioriza path de escritorio, luego webkitRel
     { value: 'C:\\Videos\\TikTok\\clip_042.mp4', isFullPath: true }
   );
 
+  // Con carpeta base Windows: arma ruta exacta completa
   assert.deepEqual(
-    extractBestLocalPathFromFile({
-      name: 'clip_042.mp4',
-      webkitRelativePath: 'TikTok/clip_042.mp4',
-    }),
-    { value: 'TikTok/clip_042.mp4', isFullPath: false }
+    extractBestLocalPathFromFile({ name: 'clip_042.mp4' }, 'C:\\Videos\\TikTok\\'),
+    { value: 'C:\\Videos\\TikTok\\clip_042.mp4', isFullPath: true }
   );
 
+  // Con carpeta base + webkitRelativePath
+  assert.deepEqual(
+    extractBestLocalPathFromFile(
+      { name: 'clip_042.mp4', webkitRelativePath: 'Lote1/clip_042.mp4' },
+      'C:\\Videos'
+    ),
+    { value: 'C:\\Videos\\Lote1\\clip_042.mp4', isFullPath: true }
+  );
+
+  // Sin file.path y sin carpeta base: devuelve vacío (NO contamina con solo el nombre)
   assert.deepEqual(extractBestLocalPathFromFile({ name: 'clip_042.mp4' }), {
-    value: 'clip_042.mp4',
+    value: '',
     isFullPath: false,
   });
 });

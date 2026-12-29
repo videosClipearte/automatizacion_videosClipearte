@@ -60,6 +60,7 @@ import { monetizarClipEnClipearte } from '@/lib/services/clipearteService';
 import { DatePicker } from '@/components/ui/DatePicker';
 import { TimePicker } from '@/components/ui/TimePicker';
 import { extractBestLocalPathFromFile } from '@/lib/external/externalPublicationMapper';
+import { loadExternalApiConfig, saveExternalApiConfig } from '@/lib/external/externalApiState';
 
 function resolveRenderableThumbUrl(rawUrl?: string): string | undefined {
   if (!rawUrl || rawUrl === '#') return undefined;
@@ -121,6 +122,12 @@ function VideoDetailDialog({ videoId }: { videoId: string }) {
   const [editDescripcion, setEditDescripcion] = useState(() => video?.descripcion_aprobada_ia || '');
   const [editDriveUrl, setEditDriveUrl] = useState(() => video?.drive_file_url || '');
   const [editLocalFilePath, setEditLocalFilePath] = useState(() => video?.ruta_archivo_local || '');
+  const [defaultLocalFolder, setDefaultLocalFolder] = useState<string>(() => {
+    if (typeof window === 'undefined') return '';
+    return localStorage.getItem('autopublish_default_local_folder') || '';
+  });
+  const defaultLocalFolderRef = useRef(defaultLocalFolder);
+  defaultLocalFolderRef.current = defaultLocalFolder;
   const [editReelUrl, setEditReelUrl] = useState(() => (video?.post_url_publica && video.post_url_publica !== '#' ? video.post_url_publica : ''));
   const [editThumbnailPreview, setEditThumbnailPreview] = useState<string>(() => video?.thumbnail_url || '');
   const [editThumbnailFile, setEditThumbnailFile] = useState<File | null>(null);
@@ -156,6 +163,18 @@ function VideoDetailDialog({ videoId }: { videoId: string }) {
 
   useEffect(() => {
     loadAppConfig().then((cfg) => setClipearteCfg(cfg)).catch(() => {});
+    loadExternalApiConfig()
+      .then((extCfg) => {
+        const folder = (extCfg.default_local_folder || '').trim();
+        if (folder) {
+          setDefaultLocalFolder(folder);
+          defaultLocalFolderRef.current = folder;
+          if (typeof window !== 'undefined') {
+            localStorage.setItem('autopublish_default_local_folder', folder);
+          }
+        }
+      })
+      .catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -705,9 +724,14 @@ function VideoDetailDialog({ videoId }: { videoId: string }) {
       const cleanName = accepted[0].name.replace(/\.[^/.]+$/, '').replace(/[_-]/g, ' ');
       setEditFileName(cleanName);
       setEditTitle(cleanName);
-      const detectedPath = extractBestLocalPathFromFile(accepted[0] as File & { path?: string });
+      const detectedPath = extractBestLocalPathFromFile(
+        accepted[0] as File & { path?: string },
+        defaultLocalFolderRef.current
+      );
       if (detectedPath.value) {
         setEditLocalFilePath(detectedPath.value);
+      } else {
+        setEditLocalFilePath('');
       }
     }
   };
@@ -2904,11 +2928,35 @@ function VideoDetailDialog({ videoId }: { videoId: string }) {
                       className="w-full rounded-xl px-3 py-2 text-xs text-white border border-white/10 focus:border-cyan-500/60 outline-none bg-[#121111] font-mono transition-colors placeholder:text-[var(--text-muted)]"
                     />
                     <p className="text-[10px] text-[var(--text-muted)] mt-0.5">
-                      Se autocompleta al arrastrar o seleccionar un video de reemplazo. El bot externo verificará primero esta ruta local; si no existe, buscará por nombre de archivo en su carpeta local o descargará desde Google Drive.
+                      Solo guarda rutas completas reales (nunca solo el nombre). Configura tu carpeta base para que se arme sola al arrastrar o reemplazar.
                     </p>
-                    {editLocalFilePath.trim() && !/[\\/]/.test(editLocalFilePath.trim()) && (
+                    <input
+                      type="text"
+                      value={defaultLocalFolder}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setDefaultLocalFolder(val);
+                        defaultLocalFolderRef.current = val;
+                        if (typeof window !== 'undefined') {
+                          localStorage.setItem('autopublish_default_local_folder', val.trim());
+                        }
+                        if (replacementFile) {
+                          const next = extractBestLocalPathFromFile(
+                            replacementFile as File & { path?: string },
+                            val
+                          );
+                          setEditLocalFilePath(next.value);
+                        }
+                      }}
+                      onBlur={() => {
+                        saveExternalApiConfig({ default_local_folder: defaultLocalFolder.trim() }).catch(() => {});
+                      }}
+                      placeholder="Carpeta base recordada (ej: C:\Videos\TikTok)"
+                      className="mt-1.5 w-full rounded-lg px-2.5 py-1.5 text-[11px] text-cyan-200 border border-cyan-500/25 focus:border-cyan-400/60 outline-none bg-[#121111] font-mono placeholder:text-[var(--text-muted)]"
+                    />
+                    {replacementFile && !editLocalFilePath.trim() && (
                       <p className="text-[10px] text-amber-300/90 mt-1 leading-snug">
-                        ℹ️ Por seguridad el navegador solo entrega el nombre (<span className="font-mono">{editLocalFilePath.trim()}</span>); si necesitas ruta absoluta, agrega la carpeta delante (ej. <span className="font-mono">C:\Videos\{editLocalFilePath.trim()}</span>).
+                        ⚠️ Por seguridad el navegador no entrega la ruta del disco. Escribe la carpeta base arriba para completar <span className="font-mono">...\{replacementFile.name}</span>.
                       </p>
                     )}
                   </div>
