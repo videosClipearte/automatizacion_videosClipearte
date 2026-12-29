@@ -119,6 +119,7 @@ function VideoDetailDialog({ videoId }: { videoId: string }) {
   });
   const [editDescripcion, setEditDescripcion] = useState(() => video?.descripcion_aprobada_ia || '');
   const [editDriveUrl, setEditDriveUrl] = useState(() => video?.drive_file_url || '');
+  const [editLocalFilePath, setEditLocalFilePath] = useState(() => video?.ruta_archivo_local || '');
   const [editReelUrl, setEditReelUrl] = useState(() => (video?.post_url_publica && video.post_url_publica !== '#' ? video.post_url_publica : ''));
   const [editThumbnailPreview, setEditThumbnailPreview] = useState<string>(() => video?.thumbnail_url || '');
   const [editThumbnailFile, setEditThumbnailFile] = useState<File | null>(null);
@@ -168,8 +169,9 @@ function VideoDetailDialog({ videoId }: { videoId: string }) {
       setEditThumbnailRemoved(false);
       setViewsInputValue(String(video.vistas_obtenidas ?? 0));
       setEditVistas(String(video.vistas_obtenidas ?? ''));
+      setEditLocalFilePath(video.ruta_archivo_local || '');
     }
-  }, [video?.id, video?.post_url_publica, video?.thumbnail_url, video?.vistas_obtenidas]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [video?.id, video?.post_url_publica, video?.thumbnail_url, video?.vistas_obtenidas, video?.ruta_archivo_local]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const [modalDragHover, setModalDragHover] = useState<'video' | 'image' | null>(null);
 
@@ -563,6 +565,7 @@ function VideoDetailDialog({ videoId }: { videoId: string }) {
       setEditHora(format(progDate, 'HH:mm'));
       setEditDescripcion(video.descripcion_aprobada_ia || '');
       setEditDriveUrl(video.drive_file_url || '');
+      setEditLocalFilePath(video.ruta_archivo_local || '');
       setEditReelUrl(video.post_url_publica && video.post_url_publica !== '#' ? video.post_url_publica : '');
       setEditThumbnailPreview(video.thumbnail_url || '');
       setEditThumbnailFile(null);
@@ -1007,6 +1010,7 @@ function VideoDetailDialog({ videoId }: { videoId: string }) {
       programado_para: newProgDate,
       descripcion_aprobada_ia: cleanDesc,
       drive_file_url: finalDriveUrl,
+      ruta_archivo_local: editLocalFilePath.trim(),
       post_url_publica: editReelUrl.trim() || video.post_url_publica || undefined,
       ...(finalThumbnailUrl !== undefined ? { thumbnail_url: finalThumbnailUrl } : {}),
       ...(hasEditVistas ? { vistas_obtenidas: parsedEditVistas } : {}),
@@ -1131,6 +1135,7 @@ function VideoDetailDialog({ videoId }: { videoId: string }) {
         programado_para: !isNaN(newProgDate.getTime()) ? newProgDate : video.programado_para,
         descripcion_aprobada_ia: cleanDesc,
         drive_file_url: editDriveUrl.trim(),
+        ruta_archivo_local: editLocalFilePath.trim(),
         post_url_publica: finalReelUrl,
         ...(isYouTube && (editThumbnailRemoved || editThumbnailPreview !== (video.thumbnail_url || ''))
           ? { thumbnail_url: editThumbnailRemoved ? '' : editThumbnailPreview }
@@ -2173,6 +2178,16 @@ function VideoDetailDialog({ videoId }: { videoId: string }) {
                         <span className="text-orange-400 font-medium">{formatDateTime(video.publicado_en)}</span>
                       </div>
                     )}
+                    {video.ruta_archivo_local && (
+                      <div className="flex justify-between items-center gap-3 pt-1 border-t border-white/5">
+                        <span className="text-zinc-400 flex items-center gap-1.5 shrink-0">
+                          <HardDrive size={12} className="text-cyan-400" /> Ruta Local
+                        </span>
+                        <span className="text-cyan-300 font-mono text-[11px] truncate" title={video.ruta_archivo_local}>
+                          {video.ruta_archivo_local}
+                        </span>
+                      </div>
+                    )}
                   </div>
 
                   {/* Metrics (if published) */}
@@ -2867,6 +2882,24 @@ function VideoDetailDialog({ videoId }: { videoId: string }) {
                     />
                     <p className="text-[10px] text-[var(--text-muted)] mt-0.5">
                       Puedes pegar directamente el link compartido de Drive si no usas OAuth.
+                    </p>
+                  </div>
+
+                  {/* Ubicación local del archivo (Opcional · Bot / API Externa) */}
+                  <div>
+                    <label className="text-xs font-semibold text-[var(--text-secondary)] block mb-1 flex items-center gap-1.5">
+                      <HardDrive size={11} className="text-cyan-400" />
+                      <span>Ubicación local del archivo (Opcional · Bot / API Externa)</span>
+                    </label>
+                    <input
+                      type="text"
+                      value={editLocalFilePath}
+                      onChange={(e) => setEditLocalFilePath(e.target.value)}
+                      placeholder="Ej: C:\Videos\TikTok\clip_042.mp4"
+                      className="w-full rounded-xl px-3 py-2 text-xs text-white border border-white/10 focus:border-cyan-500/60 outline-none bg-[#121111] font-mono transition-colors placeholder:text-[var(--text-muted)]"
+                    />
+                    <p className="text-[10px] text-[var(--text-muted)] mt-0.5">
+                      El bot externo verificará primero esta ruta local; si no existe, buscará por nombre de archivo en su carpeta local o descargará desde Google Drive.
                     </p>
                   </div>
 

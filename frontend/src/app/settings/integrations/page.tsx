@@ -25,6 +25,14 @@ import {
   loadAppConfig, saveAppConfig, clearConfigCache
 } from '@/lib/services/appConfigService';
 import { testClipearteConnection } from '@/lib/services/clipearteService';
+import { generateExternalApiKey } from '@/lib/external/externalApiAuth';
+import {
+  DEFAULT_EXTERNAL_LOGS_STATE,
+  loadExternalApiConfig,
+  loadExternalApiLogs,
+  saveExternalApiConfig,
+  type ExternalApiLogsState,
+} from '@/lib/external/externalApiState';
 
 function YoutubeIcon({ size = 16, className = '' }: { size?: number; className?: string }) {
   return (
@@ -105,6 +113,21 @@ export default function IntegrationsPage() {
   const [savingMonid, setSavingMonid] = useState(false);
   const [monidFeedback, setMonidFeedback] = useState<{ success: boolean; msg: string } | null>(null);
 
+  // API Externa de Publicación Automática (REST / Bot Local)
+  const [extEnabled, setExtEnabled] = useState(true);
+  const [extApiKey, setExtApiKey] = useState('');
+  const [showExtApiKey, setShowExtApiKey] = useState(false);
+  const [copiedExtApiKey, setCopiedExtApiKey] = useState(false);
+  const [extMaxRetries, setExtMaxRetries] = useState(3);
+  const [extClaimTtl, setExtClaimTtl] = useState(15);
+  const [extSilenceTelegram, setExtSilenceTelegram] = useState(false);
+  const [extGraceMinutes, setExtGraceMinutes] = useState(20);
+  const [extManagedPlatforms, setExtManagedPlatforms] = useState<string[]>(['tiktok', 'instagram', 'facebook']);
+  const [extLogs, setExtLogs] = useState<ExternalApiLogsState>(DEFAULT_EXTERNAL_LOGS_STATE);
+  const [savingExtApi, setSavingExtApi] = useState(false);
+  const [testingExtApi, setTestingExtApi] = useState(false);
+  const [extApiFeedback, setExtApiFeedback] = useState<{ success: boolean; msg: string } | null>(null);
+
   // Supabase state
   const [supabaseUrl, setSupabaseUrl] = useState('');
   const [supabaseKey, setSupabaseKey] = useState('');
@@ -179,6 +202,19 @@ export default function IntegrationsPage() {
       setMonidAnomalyThreshold(Number(cfg.monid_anomaly_threshold_pct ?? 40));
       setCurrentOrigin(typeof window !== 'undefined' ? window.location.origin : '');
     });
+
+    Promise.all([loadExternalApiConfig(), loadExternalApiLogs()])
+      .then(([extCfg, logs]) => {
+        setExtEnabled(extCfg.enabled);
+        setExtApiKey(extCfg.api_key);
+        setExtMaxRetries(extCfg.max_retries);
+        setExtClaimTtl(extCfg.claim_ttl_minutes);
+        setExtSilenceTelegram(extCfg.silence_telegram_when_active);
+        setExtGraceMinutes(extCfg.telegram_grace_minutes);
+        setExtManagedPlatforms(extCfg.managed_platforms);
+        setExtLogs(logs);
+      })
+      .catch(() => {});
   }, []);
 
   const handleCopyOrigin = () => {
@@ -2107,6 +2143,342 @@ END $$;`;
               }`}
             >
               {monidFeedback.msg}
+            </div>
+          )}
+        </div>
+      </GlassCard>
+
+      {/* ── API Externa de Publicación Automática (REST / Bot Local) ── */}
+      <GlassCard className="p-5">
+        <div className="flex items-center justify-between flex-wrap gap-3 mb-4">
+          <div className="flex items-center gap-3">
+            <div className="w-9 h-9 rounded-xl bg-cyan-500/15 border border-cyan-500/30 flex items-center justify-center text-cyan-400">
+              <Bot size={17} />
+            </div>
+            <div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <h3 className="text-sm font-bold text-white">
+                  API Externa de Publicación Automática (`/api/external/*`)
+                </h3>
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-cyan-500/15 border border-cyan-500/30 text-cyan-300">
+                  Local → Carpeta → Google Drive
+                </span>
+                {extLogs.last_heartbeat_at ? (
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-emerald-500/15 border border-emerald-500/30 text-emerald-300">
+                    Pulso: {new Date(extLogs.last_heartbeat_at).toLocaleString('es-VE')} ({extLogs.last_worker_id || 'bot'})
+                  </span>
+                ) : (
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-mono bg-white/5 border border-white/10 text-zinc-400">
+                    Sin heartbeat aún
+                  </span>
+                )}
+              </div>
+              <p className="text-[11px] text-[var(--text-muted)]">
+                Entrega publicaciones vencidas (`programado_para &lt;= ahora`), bloqueo anti-duplicados (`claim`) y confirmación con URL pública verificada.
+              </p>
+            </div>
+          </div>
+
+          <label className="flex items-center gap-2 cursor-pointer select-none bg-white/[0.03] border border-white/10 px-3 py-2 rounded-xl">
+            <input
+              type="checkbox"
+              checked={extEnabled}
+              onChange={(e) => setExtEnabled(e.target.checked)}
+              className="rounded border-[var(--border)] accent-cyan-500 w-4 h-4 cursor-pointer"
+            />
+            <span className="text-xs font-bold text-white">API Externa Activa</span>
+          </label>
+        </div>
+
+        <div className="space-y-4">
+          {/* API Key + Generar + Copiar */}
+          <div>
+            <label className="text-xs font-semibold text-[var(--text-secondary)] block mb-1.5">
+              Clave Secreta (`Authorization: Bearer EXTERNAL_API_KEY`)
+            </label>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <div className="relative flex-1">
+                <input
+                  type={showExtApiKey ? 'text' : 'password'}
+                  value={extApiKey}
+                  onChange={(e) => setExtApiKey(e.target.value)}
+                  placeholder="ap_live_... (o usa EXTERNAL_API_KEY en Vercel)"
+                  className="w-full px-3 py-2 pr-9 rounded-xl text-xs glass border border-[var(--border)] focus:border-cyan-500/60 focus:outline-none font-mono text-white placeholder:text-slate-600"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowExtApiKey((v) => !v)}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)] hover:text-white"
+                >
+                  {showExtApiKey ? <EyeOff size={14} /> : <Eye size={14} />}
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  const freshKey = generateExternalApiKey();
+                  setExtApiKey(freshKey);
+                  setShowExtApiKey(true);
+                }}
+                className="flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/35 text-cyan-200 text-xs font-semibold transition-all shrink-0 cursor-pointer"
+              >
+                <KeyRound size={13} />
+                <span>{extApiKey ? 'Rotar Clave' : 'Generar Clave'}</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={!extApiKey}
+                onClick={() => {
+                  if (!extApiKey) return;
+                  navigator.clipboard.writeText(extApiKey);
+                  setCopiedExtApiKey(true);
+                  setTimeout(() => setCopiedExtApiKey(false), 2500);
+                }}
+                className="flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-zinc-200 text-xs font-semibold transition-all disabled:opacity-40 shrink-0 cursor-pointer"
+              >
+                {copiedExtApiKey ? <Check size={13} className="text-emerald-400" /> : <Copy size={13} />}
+                <span>{copiedExtApiKey ? 'Copiada' : 'Copiar'}</span>
+              </button>
+            </div>
+            {currentOrigin && (
+              <p className="text-[10px] text-zinc-400 font-mono mt-1.5 break-all">
+                Endpoints: <b>GET</b> {currentOrigin}/api/external/publications · <b>POST</b> .../publications/[id]/claim · <b>POST</b> .../publications/[id]/status · <b>GET</b> .../accounts
+              </p>
+            )}
+          </div>
+
+          {/* Parámetros de Bloqueo, Reintentos y Convivencia Telegram */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div className="p-3 rounded-xl bg-white/[0.02] border border-white/10">
+              <label className="text-xs font-bold text-cyan-300 block mb-1">
+                Máximo de Reintentos (`max_retries`)
+              </label>
+              <input
+                type="number"
+                min="1"
+                max="10"
+                value={extMaxRetries}
+                onChange={(e) => setExtMaxRetries(Math.max(1, Math.min(10, Number(e.target.value) || 3)))}
+                className="w-full px-3 py-1.5 rounded-lg text-xs bg-[#121111] border border-white/15 font-mono text-white"
+              />
+              <p className="text-[10px] text-zinc-400 mt-1">
+                Por defecto: <b>3 intentos</b> antes de marcar `ERROR_DE_RED` y alertar a Telegram.
+              </p>
+            </div>
+
+            <div className="p-3 rounded-xl bg-white/[0.02] border border-white/10">
+              <label className="text-xs font-bold text-orange-300 block mb-1">
+                Tiempo Bloqueo Claim (Minutos)
+              </label>
+              <input
+                type="number"
+                min="1"
+                max="120"
+                value={extClaimTtl}
+                onChange={(e) => setExtClaimTtl(Math.max(1, Math.min(120, Number(e.target.value) || 15)))}
+                className="w-full px-3 py-1.5 rounded-lg text-xs bg-[#121111] border border-white/15 font-mono text-white"
+              />
+              <p className="text-[10px] text-zinc-400 mt-1">
+                Por defecto: <b>15 min</b>. Si el bot se cierra a mitad, expira y permite reintento.
+              </p>
+            </div>
+
+            <div className="p-3 rounded-xl bg-white/[0.02] border border-white/10 space-y-2">
+              <label className="flex items-center gap-2 text-xs font-bold text-amber-300 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={extSilenceTelegram}
+                  onChange={(e) => setExtSilenceTelegram(e.target.checked)}
+                  className="accent-amber-500 rounded"
+                />
+                <span>Silenciar aviso Telegram si el bot vive</span>
+              </label>
+              <div className="flex items-center gap-2">
+                <span className="text-[10px] text-zinc-400">Gracia:</span>
+                <input
+                  type="number"
+                  min="5"
+                  max="180"
+                  value={extGraceMinutes}
+                  onChange={(e) => setExtGraceMinutes(Math.max(5, Math.min(180, Number(e.target.value) || 20)))}
+                  className="w-16 px-2 py-1 rounded bg-[#121111] border border-white/15 font-mono text-xs text-white"
+                />
+                <span className="text-[10px] text-zinc-400">min</span>
+              </div>
+            </div>
+          </div>
+
+          {/* Plataformas gestionadas por el bot externo */}
+          <div className="p-3 rounded-xl bg-white/[0.02] border border-white/10">
+            <p className="text-xs font-semibold text-zinc-200 mb-2">
+              Redes gestionadas por el Bot Externo (para silencio selectivo de Telegram):
+            </p>
+            <div className="flex flex-wrap gap-3">
+              {(['tiktok', 'instagram', 'facebook'] as const).map((plat) => {
+                const checked = extManagedPlatforms.includes(plat);
+                return (
+                  <label
+                    key={plat}
+                    className="flex items-center gap-1.5 text-xs text-zinc-300 cursor-pointer bg-black/30 px-2.5 py-1.5 rounded-lg border border-white/10"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={(e) => {
+                        if (e.target.checked) {
+                          setExtManagedPlatforms((prev) => Array.from(new Set([...prev, plat])));
+                        } else {
+                          setExtManagedPlatforms((prev) => prev.filter((p) => p !== plat));
+                        }
+                      }}
+                      className="accent-cyan-500 rounded"
+                    />
+                    <span className="capitalize font-medium">{plat}</span>
+                  </label>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Últimos eventos / Logs del Bot Externo */}
+          {extLogs.events.length > 0 && (
+            <div className="p-3 rounded-xl bg-black/30 border border-white/10 space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-zinc-200">
+                  Actividad Reciente del Bot ({extLogs.events.length} eventos)
+                </span>
+                <button
+                  type="button"
+                  onClick={() => loadExternalApiLogs().then(setExtLogs).catch(() => {})}
+                  className="text-[10px] text-cyan-300 hover:text-cyan-200 flex items-center gap-1 cursor-pointer"
+                >
+                  <RefreshCw size={10} /> Actualizar
+                </button>
+              </div>
+              <div className="max-h-36 overflow-y-auto space-y-1 pr-1 font-mono text-[10px]">
+                {extLogs.events.slice(0, 12).map((ev, idx) => (
+                  <div
+                    key={`${ev.timestamp}-${idx}`}
+                    className="flex items-center justify-between gap-2 px-2 py-1 rounded bg-white/[0.02] border border-white/5"
+                  >
+                    <span className="truncate text-zinc-300">
+                      <b className={ev.status === 'error' ? 'text-red-400' : ev.status === 'conflict' ? 'text-amber-300' : 'text-cyan-300'}>
+                        [{ev.action}]
+                      </b>{' '}
+                      {ev.publicacion_id ? `#${ev.publicacion_id} · ` : ''}
+                      {ev.file_source ? `(${ev.file_source}) · ` : ''}
+                      {ev.detail || ev.status}
+                    </span>
+                    <span className="text-zinc-500 shrink-0">
+                      {new Date(ev.timestamp).toLocaleTimeString('es-VE')}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Acciones Guardar y Probar Ping */}
+          <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+            <button
+              type="button"
+              disabled={savingExtApi}
+              onClick={async () => {
+                setSavingExtApi(true);
+                setExtApiFeedback(null);
+                try {
+                  await saveExternalApiConfig({
+                    enabled: extEnabled,
+                    api_key: extApiKey.trim(),
+                    max_retries: extMaxRetries,
+                    claim_ttl_minutes: extClaimTtl,
+                    silence_telegram_when_active: extSilenceTelegram,
+                    telegram_grace_minutes: extGraceMinutes,
+                    managed_platforms: extManagedPlatforms,
+                  });
+                  setExtApiFeedback({
+                    success: true,
+                    msg: '✅ Configuración de API Externa guardada en Supabase.',
+                  });
+                } catch (err: any) {
+                  setExtApiFeedback({
+                    success: false,
+                    msg: `Error al guardar: ${err?.message || 'Fallo inesperado'}`,
+                  });
+                } finally {
+                  setSavingExtApi(false);
+                }
+              }}
+              className="flex items-center gap-1.5 px-4 py-2 rounded-xl border border-cyan-500/35 text-xs font-semibold text-cyan-200 hover:bg-cyan-500/10 transition-all disabled:opacity-50 cursor-pointer"
+            >
+              {savingExtApi ? <Loader2 size={12} className="animate-spin" /> : <Check size={12} />}
+              <span>Guardar Configuración API Externa</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={testingExtApi || !extApiKey.trim()}
+              onClick={async () => {
+                setTestingExtApi(true);
+                setExtApiFeedback(null);
+                try {
+                  await saveExternalApiConfig({
+                    enabled: extEnabled,
+                    api_key: extApiKey.trim(),
+                    max_retries: extMaxRetries,
+                    claim_ttl_minutes: extClaimTtl,
+                    silence_telegram_when_active: extSilenceTelegram,
+                    telegram_grace_minutes: extGraceMinutes,
+                    managed_platforms: extManagedPlatforms,
+                  });
+
+                  const res = await fetch('/api/external/ping?worker_id=panel-integraciones&verbose=true', {
+                    headers: {
+                      Authorization: `Bearer ${extApiKey.trim()}`,
+                    },
+                  });
+                  const data = await res.json();
+                  const freshLogs = await loadExternalApiLogs();
+                  setExtLogs(freshLogs);
+
+                  if (res.ok && data.ok) {
+                    setExtApiFeedback({
+                      success: true,
+                      msg: `✅ Ping autenticado correctamente (${data.service} · hora servidor ${data.server_time_utc}).`,
+                    });
+                  } else {
+                    setExtApiFeedback({
+                      success: false,
+                      msg: `⚠️ Respuesta HTTP ${res.status}: ${data.error || 'Error de autenticación'}`,
+                    });
+                  }
+                } catch (err: any) {
+                  setExtApiFeedback({
+                    success: false,
+                    msg: `Error probando /api/external/ping: ${err?.message || 'Error de red'}`,
+                  });
+                } finally {
+                  setTestingExtApi(false);
+                }
+              }}
+              className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-cyan-500/20 border border-cyan-500/40 text-cyan-200 hover:bg-cyan-500/30 text-xs font-bold transition-all disabled:opacity-50 cursor-pointer"
+            >
+              {testingExtApi ? <Loader2 size={12} className="animate-spin" /> : <Zap size={12} />}
+              <span>Probar Ping (/api/external/ping)</span>
+            </button>
+          </div>
+
+          {extApiFeedback && (
+            <div
+              className={`p-2.5 rounded-xl border text-xs ${
+                extApiFeedback.success
+                  ? 'bg-cyan-500/10 border-cyan-500/20 text-cyan-200'
+                  : 'bg-red-500/10 border-red-500/20 text-red-300'
+              }`}
+            >
+              {extApiFeedback.msg}
             </div>
           )}
         </div>

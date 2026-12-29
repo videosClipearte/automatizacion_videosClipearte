@@ -148,6 +148,7 @@ function ScheduleModalDialog() {
   const [driveError, setDriveError] = useState<string | null>(null);
   const [driveSuccessUrl, setDriveSuccessUrl] = useState<string | null>(null);
   const [manualDriveUrl, setManualDriveUrl] = useState('');
+  const [localFilePath, setLocalFilePath] = useState('');
 
   // Confirmación al cerrar si hay video listo para subir a Drive
   const [showConfirmDiscard, setShowConfirmDiscard] = useState(false);
@@ -169,6 +170,7 @@ function ScheduleModalDialog() {
     setShortTitle('');
     setDebouncedVideoTitle('');
     setManualDriveUrl('');
+    setLocalFilePath('');
     setDriveSuccessUrl(null);
     setDriveError(null);
     closeScheduleModal();
@@ -391,6 +393,7 @@ function ScheduleModalDialog() {
     setDriveError(null);
     setDriveSuccessUrl(null);
     setUploadProgress(0);
+    setLocalFilePath('');
     setThumbnailFile(null);
     setThumbnailPreview(null);
 
@@ -819,6 +822,7 @@ function ScheduleModalDialog() {
         titulo: officialTitle,
         titulo_youtube: isYouTube ? cleanShortTitle : undefined,
         nombre_archivo: isYouTube ? finalFileName : undefined,
+        ruta_archivo_local: localFilePath.trim() || undefined,
         descripcion_aprobada_ia: cleanDesc,
         thumbnail_color: isYouTube ? '#ef4444' : '#10b981',
         thumbnail_url: undefined,
@@ -867,6 +871,7 @@ function ScheduleModalDialog() {
       setShortTitle('');
       setDebouncedVideoTitle('');
       setManualDriveUrl('');
+      setLocalFilePath('');
       setDriveSuccessUrl(null);
       setDriveError(null);
 
@@ -1749,6 +1754,39 @@ function ScheduleModalDialog() {
                   </div>
                 </div>
               )}
+
+              {/* Ubicación local opcional del archivo para Bot / API Externa */}
+              <div className="p-3 rounded-xl bg-[#1e1b1b]/80 border border-white/10 space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <label className="text-xs font-semibold text-slate-200 flex items-center gap-1.5">
+                    <HardDrive size={13} className="text-cyan-400" />
+                    <span>Ubicación local del archivo (Opcional · Bot Externo)</span>
+                  </label>
+                  <span className="text-[9px] px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-300 border border-cyan-500/25 font-mono">
+                    Prioridad 1 API
+                  </span>
+                </div>
+                <input
+                  type="text"
+                  value={localFilePath}
+                  onChange={(e) => setLocalFilePath(e.target.value)}
+                  onBlur={() => {
+                    if (!videoTitle.trim() && localFilePath.trim()) {
+                      const base = localFilePath.trim().split(/[/\\]/).pop() || '';
+                      const cleanBase = base.replace(/\.[^/.]+$/, '').replace(/[_-]/g, ' ').trim();
+                      if (cleanBase) {
+                        setVideoTitle(cleanBase);
+                        setDebouncedVideoTitle(cleanBase);
+                      }
+                    }
+                  }}
+                  placeholder="Ej: C:\Videos\TikTok\clip_042.mp4"
+                  className="w-full rounded-xl px-3 py-2 text-xs text-white border border-white/10 focus:border-cyan-500/60 outline-none bg-[#121111] font-mono transition-colors hover:border-cyan-500/30 placeholder:text-[var(--text-muted)]"
+                />
+                <p className="text-[10px] text-[var(--text-muted)] leading-snug">
+                  Si usas un programa externo por API, buscará primero esta ruta exacta; si está vacía o no existe, buscará por nombre de archivo en su carpeta base y luego en Google Drive.
+                </p>
+              </div>
 
               {/* Account + Campaign */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

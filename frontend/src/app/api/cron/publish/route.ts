@@ -6,6 +6,12 @@ import { NextResponse } from 'next/server';
 import { getSupabase } from '@/lib/supabase';
 import { sendPublicationAlert, sendConfirmationPoll, isWithinSilenceHours, stripDescriptionTags } from '@/lib/services/telegramService';
 import { loadAppConfig } from '@/lib/services/appConfigService';
+import {
+  loadExternalApiConfig,
+  loadExternalApiLogs,
+  loadExternalClaims,
+  shouldDeferTelegramToExternalBot,
+} from '@/lib/external/externalApiState';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
@@ -61,10 +67,14 @@ export async function GET(request: Request) {
     // Ordenar cronológicamente para mantener el orden exacto de envío
     dueVideos.sort((a: any, b: any) => new Date(a.programado_para).getTime() - new Date(b.programado_para).getTime());
 
-    // Cargar cuentas y campañas
-    const [{ data: cuentas }, { data: campanas }] = await Promise.all([
+    // Cargar cuentas, campañas y estado de API Externa
+    const nowObj = new Date();
+    const [{ data: cuentas }, { data: campanas }, extCfg, extLogs, extClaims] = await Promise.all([
       db.from('cuentas').select('*'),
       db.from('campanas').select('*'),
+      loadExternalApiConfig(),
+      loadExternalApiLogs(),
+      loadExternalClaims(),
     ]);
 
     const results = [];
@@ -74,6 +84,30 @@ export async function GET(request: Request) {
 
       const account = cuentas?.find((c: any) => c.id === video.cuenta_id);
       const isYoutube = account?.plataforma === 'youtube';
+      const platformLower = String(account?.plataforma || 'tiktok').toLowerCase();
+      const minutesOverdue =
+        (nowObj.getTime() - new Date(video.programado_para).getTime()) / 60_000;
+
+      if (
+        shouldDeferTelegramToExternalBot({
+          plataforma: platformLower,
+          minutesOverdue,
+          publicacionId: video.id,
+          config: extCfg,
+          logs: extLogs,
+          claims: extClaims,
+          now: nowObj,
+        })
+      ) {
+        results.push({
+          id: video.id,
+          titulo: video.titulo,
+          skipped: true,
+          reason: `Reservado para Bot Externo (${Math.round(minutesOverdue)}/${extCfg.telegram_grace_minutes} min gracia)`,
+        });
+        continue;
+      }
+
       const hasValidDrive = Boolean(video.drive_file_url && video.drive_file_url !== '#' && video.drive_file_url.trim().length > 5);
 
       // Si es plataforma manual (Instagram/TikTok) y no tiene enlace de Google Drive, registrar advertencia pero no bloquear el despacho

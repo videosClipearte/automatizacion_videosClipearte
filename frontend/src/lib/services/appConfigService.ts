@@ -159,7 +159,11 @@ export async function loadAppConfig(): Promise<AppConfig> {
         const fallback = await db
           .from('configuracion_app')
           .select('*')
-          .not('id', 'in', '("clipearte_config","schedule_slots_config","monid_config","monid_runtime_state")')
+          .not(
+            'id',
+            'in',
+            '("clipearte_config","schedule_slots_config","monid_config","monid_runtime_state","external_api_config","external_api_claims","external_local_paths","external_api_logs")'
+          )
           .limit(1)
           .maybeSingle();
         if (fallback.data) {

@@ -17,6 +17,12 @@ import {
 import { getStoredSupabaseConfig, getSupabase } from '@/lib/supabase';
 import { createNotification } from '@/lib/services/notificationService';
 import {
+  loadExternalApiConfig,
+  loadExternalApiLogs,
+  loadExternalClaims,
+  shouldDeferTelegramToExternalBot,
+} from '@/lib/external/externalApiState';
+import {
   cleanupConfirmedMonetizedDriveVideos,
   getGoogleDriveToken,
   getPendingDriveUpload,
@@ -103,6 +109,11 @@ export function PublicationScheduler() {
       dueVideos.sort((a, b) => new Date(a.programado_para).getTime() - new Date(b.programado_para).getTime());
 
       const db = getSupabase();
+      const [extCfg, extLogs, extClaims] = await Promise.all([
+        loadExternalApiConfig(),
+        loadExternalApiLogs(),
+        loadExternalClaims(),
+      ]);
 
       for (let i = 0; i < dueVideos.length; i++) {
         const video = dueVideos[i];
@@ -135,6 +146,27 @@ export function PublicationScheduler() {
         }
 
         const isYoutube = account?.plataforma?.toLowerCase() === 'youtube';
+        const platformLower = (account?.plataforma || 'tiktok').toLowerCase();
+
+        // Si la API Externa está activa con silencio de Telegram para esta red y el bot tiene heartbeat reciente,
+        // mantener en PROGRAMADO dentro de la ventana de gracia para que el bot externo lo reclame y publique.
+        if (
+          shouldDeferTelegramToExternalBot({
+            plataforma: platformLower,
+            minutesOverdue,
+            publicacionId: video.id,
+            config: extCfg,
+            logs: extLogs,
+            claims: extClaims,
+            now,
+          })
+        ) {
+          console.log(
+            `[PublicationScheduler] Silencio Telegram activo para "${video.titulo}" (@${account?.username || 'cuenta'} · ${platformLower}): reservado para Bot Externo (${Math.round(minutesOverdue)}/${extCfg.telegram_grace_minutes} min gracia).`
+          );
+          continue;
+        }
+
         const hasValidDrive = Boolean(video.drive_file_url && video.drive_file_url !== '#' && video.drive_file_url.trim().length > 5);
 
         // Si es plataforma manual (TikTok/Instagram) y no tiene enlace de Drive válido, intentar reintento si el archivo está en memoria

@@ -3,6 +3,13 @@ import { create } from 'zustand';
 import { useShallow } from 'zustand/react/shallow';
 import { getSupabase } from '@/lib/supabase';
 import { stripDescriptionTags } from '@/lib/services/telegramService';
+import {
+  loadExternalLocalPaths,
+  removeExternalPublicationMetadata,
+  resetExternalClaimAndAttempts,
+  setExternalLocalPath,
+  type ExternalLocalPathsMap,
+} from '@/lib/external/externalApiState';
 
 // ─── Tipos de dominio ────────────────────────────────────────────────────────
 export type VideoStatus =
@@ -50,6 +57,7 @@ export interface Video {
   titulo: string;
   titulo_youtube?: string;
   nombre_archivo?: string;
+  ruta_archivo_local?: string;
   descripcion_aprobada_ia: string;
   thumbnail_color: string;
   thumbnail_url?: string;
@@ -116,7 +124,7 @@ function mapCampaign(row: any): Campaign {
   };
 }
 
-function mapVideo(row: any): Video {
+function mapVideo(row: any, fallbackLocalPaths?: ExternalLocalPathsMap): Video {
   let rawDesc = row.descripcion_aprobada_ia ?? '';
   let fileName: string | undefined = row.nombre_archivo || undefined;
   if (!fileName && rawDesc) {
@@ -145,6 +153,7 @@ function mapVideo(row: any): Video {
   }
 
   const cleanDesc = stripDescriptionTags(rawDesc, fileName || canonicalTitle);
+  const localPath = String(row.ruta_archivo_local ?? fallbackLocalPaths?.[row.id] ?? '').trim();
 
   return {
     id: row.id,
@@ -153,6 +162,7 @@ function mapVideo(row: any): Video {
     titulo: canonicalTitle,
     titulo_youtube: ytTitle || (canonicalTitle !== fileName ? canonicalTitle : undefined),
     nombre_archivo: fileName || undefined,
+    ruta_archivo_local: localPath || undefined,
     descripcion_aprobada_ia: cleanDesc,
     thumbnail_color: row.thumbnail_color ?? '#10b981',
     thumbnail_url: row.thumbnail_url ?? (row.thumbnail_color && (row.thumbnail_color.startsWith('http') || row.thumbnail_color.startsWith('data:image')) ? row.thumbnail_color : undefined),
@@ -394,7 +404,7 @@ const useAppStoreBase = create<AppState>((set, get) => ({
     set({ isLoading: true, loadError: null });
     try {
       const db = getSupabase();
-      const [accRes, campRes, vidRes, metRes, trackedRes, confRes, notifClipearteRes] = await Promise.all([
+      const [accRes, campRes, vidRes, metRes, trackedRes, confRes, notifClipearteRes, extLocalPaths] = await Promise.all([
         db.from('cuentas').select('*').order('created_at', { ascending: true }),
         db.from('campanas').select('*').order('created_at', { ascending: true }),
         db.from('publicaciones').select('*').order('programado_para', { ascending: true }),
@@ -402,6 +412,7 @@ const useAppStoreBase = create<AppState>((set, get) => ({
         db.from('reels_rastreados').select('*'),
         db.from('confirmaciones_telegram').select('*').eq('estado', 'CONFIRMADO'),
         db.from('notificaciones').select('id, video_id, created_at, origen').or('origen.eq.clipearte,id.like.clipearte_monetizado_%'),
+        loadExternalLocalPaths().catch(() => ({} as ExternalLocalPathsMap)),
       ]);
 
       // ❗ Verificar errores de Supabase (antes se ignoraban silenciosamente)
@@ -507,7 +518,7 @@ const useAppStoreBase = create<AppState>((set, get) => ({
 
       const accounts = (accRes.data ?? []).map(mapAccount);
       const campaigns = (campRes.data ?? []).map(mapCampaign);
-      const rawVideos = (vidRes.data ?? []).map(mapVideo);
+      const rawVideos = (vidRes.data ?? []).map((r: any) => mapVideo(r, extLocalPaths));
 
       // Mapas de métricas y reels rastreados para unificar vistas de Telegram y YouTube
       const metricViewsByPub = new Map<string, number>();
@@ -652,16 +663,17 @@ const useAppStoreBase = create<AppState>((set, get) => ({
   refreshData: async () => {
     try {
       const db = getSupabase();
-      const [{ data, error }, { data: metData }, { data: trackedData }, { data: confData }, { data: notifClipearteData }] = await Promise.all([
+      const [{ data, error }, { data: metData }, { data: trackedData }, { data: confData }, { data: notifClipearteData }, extLocalPaths] = await Promise.all([
         db.from('publicaciones').select('*').order('programado_para', { ascending: true }),
         db.from('metricas_extraidas_scraper').select('*'),
         db.from('reels_rastreados').select('*'),
         db.from('confirmaciones_telegram').select('*').eq('estado', 'CONFIRMADO'),
         db.from('notificaciones').select('id, video_id, created_at, origen').or('origen.eq.clipearte,id.like.clipearte_monetizado_%'),
+        loadExternalLocalPaths().catch(() => ({} as ExternalLocalPathsMap)),
       ]);
 
       if (!error && data) {
-        const rawVideos = data.map(mapVideo);
+        const rawVideos = data.map((r: any) => mapVideo(r, extLocalPaths));
         const campaigns = get().campaigns;
 
         const monetizadoByPub = new Map<string, string>();
@@ -859,6 +871,10 @@ const useAppStoreBase = create<AppState>((set, get) => ({
     if (isYouTube && video.titulo_youtube) {
       row.titulo_youtube = video.titulo_youtube;
     }
+    if (video.ruta_archivo_local && video.ruta_archivo_local.trim()) {
+      row.ruta_archivo_local = video.ruta_archivo_local.trim();
+      setExternalLocalPath(video.id, video.ruta_archivo_local.trim()).catch(() => {});
+    }
     // Guardar URL de miniatura o imagen Base64 comprimida (< 250KB)
     if (
       video.thumbnail_url &&
@@ -869,8 +885,14 @@ const useAppStoreBase = create<AppState>((set, get) => ({
     let { error: insErr } = await db.from('publicaciones').insert(row);
     if (insErr) {
       console.warn('[addVideo] Error inicial insertando en publicaciones:', insErr.message);
+      // Reintento 00: Si falló porque aún no se ejecutó ALTER TABLE para ruta_archivo_local, respaldado en external_local_paths
+      if (row.ruta_archivo_local !== undefined) {
+        delete row.ruta_archivo_local;
+        const resLocalPath = await db.from('publicaciones').insert(row);
+        insErr = resLocalPath.error;
+      }
       // Reintento 0a: Si falló por columna nombre_archivo inexistente, conservar titulo_youtube
-      if (row.nombre_archivo) {
+      if (insErr && row.nombre_archivo) {
         delete row.nombre_archivo;
         const resColFile = await db.from('publicaciones').insert(row);
         insErr = resColFile.error;
@@ -1010,6 +1032,12 @@ const useAppStoreBase = create<AppState>((set, get) => ({
     }
     if (finalUpdates.drive_file_url !== undefined) dbUpdates.drive_file_url = finalUpdates.drive_file_url;
     if (finalUpdates.campana_id !== undefined) dbUpdates.campana_id = finalUpdates.campana_id;
+    if (finalUpdates.ruta_archivo_local !== undefined) {
+      const cleanLocalPath = (finalUpdates.ruta_archivo_local || '').trim();
+      dbUpdates.ruta_archivo_local = cleanLocalPath || null;
+      finalUpdates.ruta_archivo_local = cleanLocalPath || undefined;
+      setExternalLocalPath(id, cleanLocalPath || null).catch(() => {});
+    }
 
     if (isRescheduledToFuture) {
       dbUpdates.estado = 'PROGRAMADO';
@@ -1022,6 +1050,11 @@ const useAppStoreBase = create<AppState>((set, get) => ({
     }
 
     let { error: updErr } = await db.from('publicaciones').update(dbUpdates).eq('id', id);
+    if (updErr && 'ruta_archivo_local' in dbUpdates) {
+      delete dbUpdates.ruta_archivo_local;
+      const resLocal = await db.from('publicaciones').update(dbUpdates).eq('id', id);
+      updErr = resLocal.error;
+    }
     if (updErr && dbUpdates.nombre_archivo) {
       delete dbUpdates.nombre_archivo;
       const resColFile = await db.from('publicaciones').update(dbUpdates).eq('id', id);
@@ -1047,10 +1080,13 @@ const useAppStoreBase = create<AppState>((set, get) => ({
           db.from('confirmaciones_telegram').delete().eq('publicacion_id', id),
           db.from('metricas_extraidas_scraper').delete().eq('publicacion_id', id),
           db.from('reels_rastreados').delete().eq('publicacion_id', id),
+          resetExternalClaimAndAttempts(id),
         ]);
       } catch (delErr) {
         console.warn('[updateVideo] Error limpiando confirmaciones viejas:', delErr);
       }
+    } else if (finalUpdates.estado === 'PROGRAMADO') {
+      resetExternalClaimAndAttempts(id).catch(() => {});
     }
 
     set((s) => {
@@ -1090,7 +1126,10 @@ const useAppStoreBase = create<AppState>((set, get) => ({
 
   deleteVideo: async (id) => {
     const db = getSupabase();
-    await db.from('publicaciones').delete().eq('id', id);
+    await Promise.all([
+      db.from('publicaciones').delete().eq('id', id),
+      removeExternalPublicationMetadata(id).catch(() => {}),
+    ]);
     set((s) => {
       const videos = s.videos.filter((v) => v.id !== id);
       return { videos, metrics: computeMetrics(videos) };
