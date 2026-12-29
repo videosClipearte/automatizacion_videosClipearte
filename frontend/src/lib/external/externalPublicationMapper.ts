@@ -49,6 +49,32 @@ export interface ExternalPublicationPayload {
 }
 
 /**
+ * Obtiene la mejor ubicación local disponible de un `File`:
+ * 1. `file.path` (si la app corre en Electron/Tauri/desktop wrapper).
+ * 2. `file.webkitRelativePath` (si el archivo se eligió desde una carpeta).
+ * 3. `file.name` (en navegadores web estándar, por seguridad no se expone la ruta completa del disco).
+ */
+export function extractBestLocalPathFromFile(file: {
+  name?: string | null;
+  path?: string | null;
+  webkitRelativePath?: string | null;
+}): { value: string; isFullPath: boolean } {
+  const desktopPath = typeof file?.path === 'string' ? file.path.trim() : '';
+  if (desktopPath) {
+    return { value: desktopPath, isFullPath: true };
+  }
+
+  const relativePath =
+    typeof file?.webkitRelativePath === 'string' ? file.webkitRelativePath.trim() : '';
+  if (relativePath) {
+    return { value: relativePath, isFullPath: false };
+  }
+
+  const fileName = typeof file?.name === 'string' ? file.name.trim() : '';
+  return { value: fileName, isFullPath: false };
+}
+
+/**
  * Extrae el File ID de Google Drive desde enlaces `/file/d/ID`, `?id=ID` o IDs directos.
  */
 export function extractDriveFileIdPure(urlOrId?: string | null): string | null {

@@ -51,6 +51,7 @@ import {
 import { createNotification } from '@/lib/services/notificationService';
 import { DatePicker } from '@/components/ui/DatePicker';
 import { TimePicker } from '@/components/ui/TimePicker';
+import { extractBestLocalPathFromFile } from '@/lib/external/externalPublicationMapper';
 
 // Helpers para normalización y tokens (Verificador Anti-Duplicados)
 function normalizeText(text: string): string {
@@ -428,6 +429,10 @@ function ScheduleModalDialog() {
       setVideoTitle(cleanName);
       setShortTitle('');
       setDebouncedVideoTitle(cleanName);
+      const detectedPath = extractBestLocalPathFromFile(scheduleModalFile as File & { path?: string });
+      if (detectedPath.value) {
+        setLocalFilePath(detectedPath.value);
+      }
       setValue(
         'descripcion',
         `Descubre esta nueva publicación creada para nuestra comunidad. ¡Comenta y comparte! 🔥 #viral #contenido #trending`
@@ -450,6 +455,10 @@ function ScheduleModalDialog() {
       setVideoTitle(cleanName);
       setShortTitle('');
       setDebouncedVideoTitle(cleanName);
+      const detectedPath = extractBestLocalPathFromFile(scheduleModalFile as File & { path?: string });
+      if (detectedPath.value) {
+        setLocalFilePath(detectedPath.value);
+      }
     }
   }, [scheduleModalFile]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -472,6 +481,10 @@ function ScheduleModalDialog() {
         setVideoTitle(cleanName);
         setDebouncedVideoTitle(cleanName);
         setShortTitle('');
+        const detectedPath = extractBestLocalPathFromFile(accepted[0] as File & { path?: string });
+        if (detectedPath.value) {
+          setLocalFilePath(detectedPath.value);
+        }
         setValue(
           'descripcion',
           `¡Nuevo video listo para romperla en redes! 🚀 #tendencia #viral #creadores`
@@ -1099,6 +1112,10 @@ function ScheduleModalDialog() {
       const cleanName = file.name.replace(/\.[^/.]+$/, '').replace(/[_-]/g, ' ').trim();
       setVideoTitle(cleanName);
       if (!shortTitle) setShortTitle(cleanName);
+      const detectedPath = extractBestLocalPathFromFile(file as File & { path?: string });
+      if (detectedPath.value) {
+        setLocalFilePath(detectedPath.value);
+      }
     }
   };
 
@@ -1245,7 +1262,7 @@ function ScheduleModalDialog() {
                     {/* Botón X para eliminar video */}
                     <button
                       type="button"
-                      onClick={(e) => { e.stopPropagation(); setVideoFile(null); setVideoTitle(''); setDebouncedVideoTitle(''); setExtractedAudio(null); setDriveSuccessUrl(null); setDriveError(null); }}
+                      onClick={(e) => { e.stopPropagation(); setVideoFile(null); setVideoTitle(''); setDebouncedVideoTitle(''); setLocalFilePath(''); setExtractedAudio(null); setDriveSuccessUrl(null); setDriveError(null); }}
                       className="w-6 h-6 rounded-lg bg-red-500/15 border border-red-500/30 flex items-center justify-center text-red-400 hover:bg-red-500/30 hover:text-red-300 transition-all"
                       title="Eliminar video"
                     >
@@ -1784,8 +1801,13 @@ function ScheduleModalDialog() {
                   className="w-full rounded-xl px-3 py-2 text-xs text-white border border-white/10 focus:border-cyan-500/60 outline-none bg-[#121111] font-mono transition-colors hover:border-cyan-500/30 placeholder:text-[var(--text-muted)]"
                 />
                 <p className="text-[10px] text-[var(--text-muted)] leading-snug">
-                  Si usas un programa externo por API, buscará primero esta ruta exacta; si está vacía o no existe, buscará por nombre de archivo en su carpeta base y luego en Google Drive.
+                  Se autocompleta al arrastrar o seleccionar un video. Si usas un programa externo por API, buscará primero esta ruta exacta; si está vacía o no existe, buscará por nombre de archivo en su carpeta base y luego en Google Drive.
                 </p>
+                {localFilePath.trim() && !/[\\/]/.test(localFilePath.trim()) && (
+                  <p className="text-[10px] text-amber-300/90 leading-snug">
+                    ℹ️ El navegador solo entrega el nombre del archivo (<span className="font-mono">{localFilePath.trim()}</span>) por seguridad; si quieres usar una ruta exacta distinta a la carpeta base del bot, pega la carpeta delante (ej. <span className="font-mono">C:\Videos\{localFilePath.trim()}</span>).
+                  </p>
+                )}
               </div>
 
               {/* Account + Campaign */}

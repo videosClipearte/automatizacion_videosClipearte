@@ -28,6 +28,7 @@ import {
   shouldDeferTelegramToExternalBot,
 } from '../externalApiState';
 import {
+  extractBestLocalPathFromFile,
   extractDriveFileIdPure,
   filterAndSortDuePublications,
   mapPublicationToExternalContract,
@@ -394,4 +395,28 @@ test('Convivencia Telegram: silencia dentro de ventana de gracia si el bot tiene
   assert.equal(mappedYt.publicacion.titulo_youtube, 'Título Viral Visible #Shorts');
   assert.equal(mappedYt.publicacion.nombre_publicacion, 'Título Viral Visible #Shorts');
   assert.equal(formatExternalScheduleInfo('2026-12-29T19:58:00.000Z', now).vencida, true);
+});
+
+test('extractBestLocalPathFromFile: prioriza path de escritorio, luego webkitRelativePath y luego name', () => {
+  assert.deepEqual(
+    extractBestLocalPathFromFile({
+      name: 'clip_042.mp4',
+      path: 'C:\\Videos\\TikTok\\clip_042.mp4',
+      webkitRelativePath: 'TikTok/clip_042.mp4',
+    }),
+    { value: 'C:\\Videos\\TikTok\\clip_042.mp4', isFullPath: true }
+  );
+
+  assert.deepEqual(
+    extractBestLocalPathFromFile({
+      name: 'clip_042.mp4',
+      webkitRelativePath: 'TikTok/clip_042.mp4',
+    }),
+    { value: 'TikTok/clip_042.mp4', isFullPath: false }
+  );
+
+  assert.deepEqual(extractBestLocalPathFromFile({ name: 'clip_042.mp4' }), {
+    value: 'clip_042.mp4',
+    isFullPath: false,
+  });
 });
